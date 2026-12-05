@@ -10,6 +10,7 @@ release has a ``### Breaking`` entry. Refresh the baseline after a stable releas
 ``uv run python tests/test_public_api.py --released X.Y.Z``, which reads tag vX.Y.Z.
 """
 
+import ast
 import dataclasses
 import enum
 import inspect
@@ -92,11 +93,259 @@ def _envelope_keys() -> list[str]:
     return sorted(json.loads(out.getvalue()))
 
 
+# Framework codes, read from treaty's source (#479): a code is the ``code=`` keyword of any
+# call, or the first argument of a warning call; a helper that passes its parameter on is
+# followed to its callers
+
+SOURCE = ROOT / "src" / "treaty"
+_CODE = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*")
+_WARNING_CALLS = frozenset({"WarningDetail", "warn", "_warn", "_warn_sink"})
+type CodeKind = Literal["error", "warning"]
+type Function = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+@dataclasses.dataclass(frozen=True)
+class FrameworkCodes:
+    """The codes a scan of the source finds, and the call sites whose code it can't read"""
+
+    errors: tuple[str, ...]
+    warnings: tuple[str, ...]
+    opaque: tuple[str, ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class _Sink:
+    """A parameter a callable passes on as a code: by keyword, or at a position too"""
+
+    keyword: str
+    position: int | None
+    kind: CodeKind
+
+
+@dataclasses.dataclass(frozen=True)
+class _Call:
+    module: str
+    function: Function | None
+    node: ast.Call
+
+
+def _callee(call: ast.Call) -> str | None:
+    if isinstance(call.func, ast.Name):
+        return call.func.id
+    if isinstance(call.func, ast.Attribute):
+        return call.func.attr
+    return None
+
+
+def _parameters(function: Function) -> tuple[list[str], list[str]]:
+    """The positional parameters after ``self`` or ``cls``, and the keyword-only ones"""
+    args = function.args
+    positional = [p.arg for p in (*args.posonlyargs, *args.args)]
+    if positional[:1] in (["self"], ["cls"]):
+        positional = positional[1:]
+    return positional, [p.arg for p in args.kwonlyargs]
+
+
+def _string_constants(tree: ast.Module) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for node in tree.body:
+        targets: list[ast.expr] = []
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        for target in targets:
+            if (
+                isinstance(target, ast.Name)
+                and isinstance(value, ast.Constant)
+                and isinstance(value.value, str)
+            ):
+                found[target.id] = value.value
+    return found
+
+
+class _CodeScan:
+    def __init__(self, trees: dict[str, ast.Module]) -> None:
+        own = {module: _string_constants(tree) for module, tree in trees.items()}
+        self.constants = {module: dict(found) for module, found in own.items()}
+        for module, tree in trees.items():
+            for node in tree.body:
+                if not isinstance(node, ast.ImportFrom) or node.module is None:
+                    continue
+                source = node.module.removeprefix("treaty.") if node.level == 0 else node.module
+                for alias in node.names:
+                    if alias.name in own.get(source, {}):
+                        self.constants[module][alias.asname or alias.name] = own[source][alias.name]
+        self.calls: list[_Call] = []
+        self.owners: dict[int, str] = {}
+        for module, tree in trees.items():
+            self._index(tree, module, None, None)
+        self.sinks: dict[str, set[_Sink]] = {
+            name: {_Sink("code", 0, "warning")} for name in _WARNING_CALLS
+        }
+        self.codes: dict[CodeKind, set[str]] = {"error": set(), "warning": set()}
+        self.opaque: set[str] = set()
+
+    def _index(
+        self, node: ast.AST, module: str, function: Function | None, cls: str | None
+    ) -> None:
+        for child in ast.iter_child_nodes(node):
+            inner, owner = function, cls
+            if isinstance(child, ast.ClassDef):
+                owner = child.name
+            elif isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+                inner, owner = child, None
+                is_init = child.name == "__init__" and cls is not None
+                self.owners[id(child)] = cls if is_init and cls is not None else child.name
+            elif isinstance(child, ast.Call):
+                self.calls.append(_Call(module, function, child))
+            elif isinstance(child, ast.Assign) and any(
+                isinstance(t, ast.Attribute)
+                and t.attr == "code"
+                and isinstance(t.value, ast.Name)
+                and t.value.id == "self"
+                for t in child.targets
+            ):
+                # ``self.code = code`` reads as a ``code=`` keyword, so a constructor that
+                # takes the code positionally, as ``InputRequired`` does, is followed too
+                store = ast.Call(ast.Name("self.code"), [], [ast.keyword("code", child.value)])
+                self.calls.append(_Call(module, function, ast.copy_location(store, child)))
+            self._index(child, module, inner, owner)
+
+    def run(self) -> FrameworkCodes:
+        while True:
+            size = (sum(map(len, self.sinks.values())), *map(len, self.codes.values()))
+            for call in self.calls:
+                self._read(call)
+            if (sum(map(len, self.sinks.values())), *map(len, self.codes.values())) == size:
+                break
+        return FrameworkCodes(
+            tuple(sorted(self.codes["error"])),
+            tuple(sorted(self.codes["warning"])),
+            tuple(sorted(self.opaque)),
+        )
+
+    def _read(self, call: _Call) -> None:
+        name = _callee(call.node)
+        reads: list[tuple[str | None, ast.expr, CodeKind]] = []
+        if name not in _WARNING_CALLS:
+            reads += [(k.arg, k.value, "error") for k in call.node.keywords if k.arg == "code"]
+        for sink in self.sinks.get(name or "", set()):
+            keyword = next((k.value for k in call.node.keywords if k.arg == sink.keyword), None)
+            if keyword is not None:
+                reads.append((sink.keyword, keyword, sink.kind))
+                continue
+            args = call.node.args
+            if (
+                sink.position is not None
+                and sink.position < len(args)
+                and not any(isinstance(a, ast.Starred) for a in args[: sink.position + 1])
+            ):
+                reads.append((None, args[sink.position], sink.kind))
+        for keyword_name, expr, kind in reads:
+            found: set[str] = set()
+            if not self._resolve(expr, call, kind, found):
+                shown = ast.unparse(expr)
+                argument = shown if keyword_name is None else f"{keyword_name}={shown}"
+                self.opaque.add(f"{call.module}:{call.node.lineno}: {name}({argument})")
+            for code in found:
+                if not _CODE.fullmatch(code):
+                    raise ValueError(
+                        f"{call.module}:{call.node.lineno}: code {code!r} is not UPPER_SNAKE_CASE"
+                    )
+            self.codes[kind] |= found
+
+    def _resolve(
+        self, expr: ast.expr, call: _Call, kind: CodeKind, found: set[str], *, local: bool = True
+    ) -> bool:
+        """Add the codes ``expr`` can be to ``found``; False when part of it is opaque"""
+        match expr:
+            case ast.Constant(value=str() as value):
+                found.add(value)
+                return True
+            case ast.Constant(value=None):
+                return True
+            case ast.IfExp(body=body, orelse=orelse):
+                return all(
+                    [self._resolve(e, call, kind, found, local=local) for e in (body, orelse)]
+                )
+            case ast.BoolOp(values=values):
+                return all([self._resolve(e, call, kind, found, local=local) for e in values])
+            case ast.Name(id=name) if name in self.constants[call.module]:
+                found.add(self.constants[call.module][name])
+                return True
+            case ast.Name(id=name) if local and call.function is not None:
+                return self._resolve_local(name, call, call.function, kind, found)
+        return False
+
+    def _resolve_local(
+        self, name: str, call: _Call, function: Function, kind: CodeKind, found: set[str]
+    ) -> bool:
+        """A parameter makes the function a sink; an assignment is read, a tuple unpacking
+        from the tuple literals of the same length in the function"""
+        bound, resolved = False, True
+        positional, keywords = _parameters(function)
+        if name in positional or name in keywords:
+            bound = True
+            position = positional.index(name) if name in positional else None
+            self.sinks.setdefault(self.owners[id(function)], set()).add(_Sink(name, position, kind))
+        for node in ast.walk(function):
+            targets: list[ast.expr] = []
+            if isinstance(node, ast.Assign):
+                targets = node.targets
+            elif isinstance(node, ast.For | ast.AsyncFor):
+                targets = [node.target]
+            for target in targets:
+                if (
+                    isinstance(target, ast.Name)
+                    and target.id == name
+                    and isinstance(node, ast.Assign)
+                ):
+                    bound = True
+                    resolved = (
+                        self._resolve(node.value, call, kind, found, local=False) and resolved
+                    )
+                elif isinstance(target, ast.Tuple):
+                    names = [e.id if isinstance(e, ast.Name) else None for e in target.elts]
+                    if name in names:
+                        bound = True
+                        self._tuple_items(function, call, names.index(name), len(names), found)
+        return bound and resolved
+
+    def _tuple_items(
+        self, function: Function, call: _Call, index: int, length: int, found: set[str]
+    ) -> None:
+        for node in ast.walk(function):
+            if not isinstance(node, ast.Tuple) or not isinstance(node.ctx, ast.Load):
+                continue
+            if len(node.elts) != length:
+                continue
+            item = node.elts[index]
+            if isinstance(item, ast.Name) and item.id in self.constants[call.module]:
+                found.add(self.constants[call.module][item.id])
+            elif (
+                isinstance(item, ast.Constant)
+                and isinstance(item.value, str)
+                and _CODE.fullmatch(item.value)
+            ):
+                found.add(item.value)
+
+
+def framework_codes(source: Path) -> FrameworkCodes:
+    """Every error and warning code the modules in ``source`` emit"""
+    trees = {
+        path.stem: ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for path in sorted(source.glob("*.py"))
+    }
+    return _CodeScan(trees).run()
+
+
 def inventory() -> dict[str, object]:
     """Every name, keyword, wire key, exit code, and env var 1.0 covers by semver"""
     manifest = _sample_manifest()
     commands = manifest["commands"]
     assert isinstance(commands, dict)
+    codes = framework_codes(SOURCE)
     return {
         "exports": {name: _export(name) for name in sorted(treaty.__all__)},
         "keywords": {
@@ -124,6 +373,8 @@ def inventory() -> dict[str, object]:
             "flags": sorted(manifest["flags"]),  # type: ignore[arg-type]
         },
         "exit_codes": {m.name: int(m) for m in treaty.FrameworkCode},
+        "error_codes": list(codes.errors),
+        "warning_codes": list(codes.warnings),
         "env": {
             "prefixed": sorted(v.key.upper() for v in KNOWN),
             "unprefixed": sorted(UNPREFIXED),
@@ -855,6 +1106,115 @@ def test_the_baseline_names_a_stable_release() -> None:
     released, snapshot = _released()
     assert _VERSION.fullmatch(released)
     assert set(snapshot) == set(inventory())
+
+
+# Framework error and warning codes are frozen by name (docs/api.md, #479)
+
+_CODES: dict[str, object] = {
+    **_BASE,
+    "error_codes": ["LOCK_HELD", "SCHEMA_DRIFT_DETECTED"],
+    "warning_codes": ["CWD_CHANGED", "GUI_SKIPPED"],
+}
+
+
+@pytest.mark.parametrize(
+    ("current", "removed"),
+    [
+        pytest.param(
+            {**_CODES, "error_codes": ["LOCK_HELD"]},
+            "error_codes[SCHEMA_DRIFT_DETECTED]",
+            id="error",
+        ),
+        pytest.param(
+            {**_CODES, "warning_codes": ["CWD_CHANGED"]}, "warning_codes[GUI_SKIPPED]", id="warning"
+        ),
+    ],
+)
+def test_a_dropped_framework_code_needs_a_breaking_entry(
+    current: dict[str, object], removed: str
+) -> None:
+    changes = snapshot_changes(_CODES, current)
+    assert changes == [Change("removed", removed)]
+    assert unexcused_changes(changes, []) == changes
+    assert unexcused_changes(changes, ["", _BREAKING]) == []
+
+
+def test_a_new_framework_code_passes_without_a_breaking_entry() -> None:
+    current = {**_CODES, "error_codes": ["LOCK_HELD", "NEW_CODE", "SCHEMA_DRIFT_DETECTED"]}
+    changes = snapshot_changes(_CODES, current)
+    assert changes == [Change("added", "error_codes[NEW_CODE]")]
+    assert unexcused_changes(changes, []) == []
+
+
+def test_the_snapshot_lists_the_framework_codes_treaty_emits() -> None:
+    snapshot = inventory()
+    errors, warnings = snapshot["error_codes"], snapshot["warning_codes"]
+    assert isinstance(errors, list) and isinstance(warnings, list)
+    assert errors == sorted(set(errors)) and warnings == sorted(set(warnings))
+    assert {
+        "AUDIT_LOG_DISABLED",
+        "HANDLER_CRASHED",
+        "IDEMPOTENCY_KEY_REUSED",
+        "INPUT_REQUIRED",
+        "SCHEMA_DRIFT_DETECTED",
+        "UNAUTHENTICATED",
+    } <= set(errors)
+    assert {"DEPRECATED", "FIELD_TRUNCATED", "GUI_SKIPPED", "UNTRUSTED_CONTENT"} <= set(warnings)
+
+
+_SCANNED = {
+    "_a.py": 'LOCK_HELD = "LOCK_HELD"\n',
+    "_b.py": """from ._a import LOCK_HELD
+
+DRIFT = "SCHEMA_DRIFT_DETECTED"
+
+
+def fail(path, code):
+    raise CliExit(NAME, path, code=code)
+
+
+def run(ctx, flag):
+    fail("p", "VIA_HELPER")
+    fail("p", code="VIA_KEYWORD")
+    ctx.warn("SOME_WARNING", "message")
+    WarningDetail(code="DETAIL_WARNING", message="message")
+    for code, what in [("FROM_TUPLE", 1)]:
+        ctx.warn(code, what)
+    if flag:
+        raise CliExit(NAME, "x", code=LOCK_HELD)
+    raise CliExit(NAME, "x", code=DRIFT if flag else ctx.code)
+""",
+}
+
+
+def test_the_code_scan_follows_constants_helpers_and_tuples(tmp_path: Path) -> None:
+    for name, text in _SCANNED.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    codes = framework_codes(tmp_path)
+    assert codes.errors == ("LOCK_HELD", "SCHEMA_DRIFT_DETECTED", "VIA_HELPER", "VIA_KEYWORD")
+    assert codes.warnings == ("DETAIL_WARNING", "FROM_TUPLE", "SOME_WARNING")
+    assert codes.opaque == ("_b:19: CliExit(code=DRIFT if flag else ctx.code)",)
+
+
+_STORED = """class Needed(BaseException):
+    def __init__(self, code, message):
+        self.code = code
+
+
+def ask():
+    raise Needed("INPUT_REQUIRED", "message")
+"""
+
+
+def test_the_code_scan_follows_a_code_a_constructor_stores(tmp_path: Path) -> None:
+    (tmp_path / "_d.py").write_text(_STORED, encoding="utf-8")
+    assert framework_codes(tmp_path).errors == ("INPUT_REQUIRED",)
+
+
+def test_a_code_that_is_not_upper_snake_case_fails_the_scan(tmp_path: Path) -> None:
+    (tmp_path / "_c.py").write_text('CliExit(NAME, "x", code="lower")\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="lower"):
+        framework_codes(tmp_path)
 
 
 def _write_released_baseline(released: str) -> None:

@@ -12,8 +12,8 @@ and the change has a changelog entry (a fragment in `changelog.d/`).
 The same test file compares the snapshot with `tests/data/public_api.released.json`, the
 snapshot as of the last stable release, and sorts each difference:
 
-- **Added**: a name, method, keyword, key, exit code, or variable that the release
-  lacked. It passes: it is a minor change. So do a function's new parameter and a
+- **Added**: a name, method, keyword, key, exit code, error or warning code, or variable
+  that the release lacked. It passes: it is a minor change. So do a function's new parameter and a
   dataclass's new field, under the rules below
 - **Removed**: one the release had and the snapshot lacks
 - **Changed**: one both have with a different value (an alias, an exit code's number, a
@@ -250,6 +250,17 @@ signals 130, 141, 143. Apps declare their own codes in 79 to 125 with `app.exit_
 
 Framework `error.code` and warning codes are frozen by name: an agent branches on them.
 New codes may be added in a minor release.
+
+The snapshot lists them as `error_codes` and `warning_codes`, read from `src/treaty` by an
+AST scan in `tests/test_public_api.py`: a code is the `code=` keyword of any call, the
+value a constructor stores as `self.code`, or the first argument of `WarningDetail`,
+`ctx.warn`, and the run's own warning calls. The scan
+follows a string literal, a module constant (imported from another treaty module too), a
+conditional or `or` of those, a local variable assigned one, a variable unpacked from the
+function's tuple literals, and a helper's parameter to the helper's callers. It can't see a
+code forwarded at run time (`exc.code`), which it reads where that code is raised instead,
+and `ROLLBACK_FAILED`, which reaches `data.rollback_error` rather than `error.code`. An app's
+own codes are not scanned, so they stay out.
 
 ## Environment variables
 
