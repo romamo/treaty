@@ -85,6 +85,48 @@ def _sample_manifest() -> dict[str, object]:
     return app.manifest()
 
 
+class _Init:
+    def initialized(self, ctx: Ctx) -> bool:
+        return True
+
+    def run(self, ctx: Ctx) -> None:
+        return None
+
+
+class _Credentials:
+    def active_scopes(self, ctx: Ctx) -> None:
+        return None
+
+
+class _Jobs:
+    def status(self, job_id: str, ctx: Ctx) -> treaty.Job | None:
+        return None
+
+    def cancel(self, job_id: str, ctx: Ctx) -> treaty.Job | None:
+        return None
+
+
+def _builtins() -> dict[str, list[str]]:
+    """Each built-in's path and its own flags (the global ones are ``manifest.flags``), of
+    an app with every option that registers a built-in on, so none is left out (#480)"""
+    app = App(
+        "tool",
+        version="1.0.0",
+        schema_changelog=Path("schema-changelog.json"),
+        mcp=treaty.McpServe(),
+        init=_Init(),
+        credentials=_Credentials(),
+        jobs=_Jobs(),
+    )
+    commands = app.manifest()["commands"]
+    assert isinstance(commands, dict)
+    return {
+        path: sorted(entry["flags"])
+        for path, entry in sorted(commands.items())
+        if entry.get("builtin") is True
+    }
+
+
 def _envelope_keys() -> list[str]:
     out = io.StringIO()
     App("tool", version="1.0.0").run(
@@ -372,6 +414,7 @@ def inventory() -> dict[str, object]:
             "command_entry": sorted(commands["show"]),
             "flags": sorted(manifest["flags"]),  # type: ignore[arg-type]
         },
+        "builtins": _builtins(),
         "exit_codes": {m.name: int(m) for m in treaty.FrameworkCode},
         "error_codes": list(codes.errors),
         "warning_codes": list(codes.warnings),
@@ -1215,6 +1258,68 @@ def test_a_code_that_is_not_upper_snake_case_fails_the_scan(tmp_path: Path) -> N
     (tmp_path / "_c.py").write_text('CliExit(NAME, "x", code="lower")\n', encoding="utf-8")
     with pytest.raises(ValueError, match="lower"):
         framework_codes(tmp_path)
+
+
+# Built-in commands and their flags are part of the contract (#480)
+
+_BUILTINS: dict[str, object] = {
+    **_BASE,
+    "builtins": {
+        "cleanup": ["confirm-destructive", "dry-run", "validate-only"],
+        "doctor": ["validate-only"],
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("builtins", "removed"),
+    [
+        pytest.param(
+            {"cleanup": ["confirm-destructive", "dry-run", "validate-only"]},
+            "builtins/doctor",
+            id="builtin",
+        ),
+        pytest.param(
+            {"cleanup": ["confirm-destructive", "validate-only"], "doctor": ["validate-only"]},
+            "builtins/cleanup[dry-run]",
+            id="flag",
+        ),
+    ],
+)
+def test_a_dropped_builtin_or_builtin_flag_needs_a_breaking_entry(
+    builtins: dict[str, object], removed: str
+) -> None:
+    changes = snapshot_changes(_BUILTINS, {**_BUILTINS, "builtins": builtins})
+    assert changes == [Change("removed", removed)]
+    assert unexcused_changes(changes, []) == changes
+    assert unexcused_changes(changes, ["", _BREAKING]) == []
+
+
+def test_a_new_builtin_or_builtin_flag_passes_without_a_breaking_entry() -> None:
+    builtins = {
+        "cleanup": ["confirm-destructive", "dry-run", "scope", "validate-only"],
+        "doctor": ["validate-only"],
+        "status": ["validate-only"],
+    }
+    changes = snapshot_changes(_BUILTINS, {**_BUILTINS, "builtins": builtins})
+    assert changes == [
+        Change("added", "builtins/cleanup[scope]"),
+        Change("added", "builtins/status"),
+    ]
+    assert unexcused_changes(changes, []) == []
+
+
+def test_the_snapshot_lists_every_builtin_and_its_flags() -> None:
+    snapshot = inventory()
+    builtins, manifest = snapshot["builtins"], snapshot["manifest"]
+    assert isinstance(builtins, dict) and isinstance(manifest, dict)
+    always = {"cleanup", "completion", "doctor", "exec", "manifest", "status", "version"}
+    optional = {"changelog", "check-permissions", "init", "job.cancel", "job.status", "mcp.serve"}
+    assert always | optional <= set(builtins)
+    assert {"confirm-destructive", "dry-run", "scope"} <= set(builtins["cleanup"])
+    for flags in builtins.values():
+        assert flags == sorted(set(flags))
+        assert not set(flags) & set(manifest["flags"])
 
 
 def _write_released_baseline(released: str) -> None:
