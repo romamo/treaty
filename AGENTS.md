@@ -1,4 +1,4 @@
-<!-- cli-version: 1.1.0 -->
+<!-- cli-version: 1.2.0-rc.4 -->
 # AGENTS.md
 
 ## Installation
