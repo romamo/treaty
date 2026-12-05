@@ -748,7 +748,56 @@ def changelog_since(changelog: str, released: str) -> str:
             f"CHANGELOG.md needs one '## [{released}] - ' heading below {_UNRELEASED!r}, "
             "the release tests/data/public_api.released.json names"
         )
+    if newest_release_after(changelog, released) is not None:
+        # a stale baseline: a shipped release's Breaking entry excuses nothing (#481)
+        ends = [next(i for i in range(starts[0] + 1, ends[0] + 1) if lines[i].startswith("## "))]
     return "\n".join(lines[starts[0] : ends[0]])
+
+
+_RELEASE_HEADING = re.compile(r"## \[(?P<version>[^\]]*)\] - \d{4}-\d{2}-\d{2}")
+_RELEASE_VERSION = re.compile(r"(?P<stable>\d+\.\d+\.\d+)(?:(?:a|b|rc)\d+)?(?:\.dev\d+)?")
+
+
+def _version_key(version: str) -> tuple[int, int, int]:
+    major, minor, patch = (int(part) for part in version.split("."))
+    return major, minor, patch
+
+
+def newest_release_after(changelog: str, released: str) -> str | None:
+    """The newest stable release CHANGELOG.md has a heading for, when it is newer than
+    ``released``, the baseline's version, so the baseline is stale; else None. A
+    pre-release heading (``aN``, ``bN``, ``rcN``, ``.devN``) is no stable release, and a
+    ``## `` heading in neither form fails rather than being skipped"""
+    newest, found = _version_key(released), None
+    for line in changelog.splitlines():
+        heading = line.rstrip()
+        if not heading.startswith("## ") or heading == _UNRELEASED:
+            continue
+        match = _RELEASE_HEADING.fullmatch(heading)
+        version = None if match is None else _RELEASE_VERSION.fullmatch(match["version"])
+        if match is None or version is None:
+            raise ValueError(
+                f"CHANGELOG.md: {heading!r} is not a release heading '## [X.Y.Z] - YYYY-MM-DD', "
+                "with an aN, bN, rcN, or .devN pre-release suffix allowed"
+            )
+        stable = version["stable"]
+        if stable == match["version"] and _version_key(stable) > newest:
+            newest, found = _version_key(stable), stable
+    return found
+
+
+def stale_baseline_note(changelog: str, released: str) -> str:
+    """The failure's note when the baseline is stale: the newest release and the one command
+    that refreshes the baseline from its tag; empty when the baseline is current"""
+    newest = newest_release_after(changelog, released)
+    if newest is None:
+        return ""
+    return (
+        f"The baseline is treaty {released}, older than release {newest}, so the Breaking "
+        "entries of the releases it lacks excuse nothing. If a release removed these, "
+        "refresh the baseline: git fetch --tags origin, then "
+        f"uv run python tests/test_public_api.py --released {newest}\n"
+    )
 
 
 def unexcused_changes(changes: list[Change], changelog: Iterable[str]) -> list[Change]:
@@ -785,6 +834,7 @@ def test_a_removed_or_changed_public_entry_needs_a_breaking_changelog_entry() ->
         f"tests/data/public_api.json removes or changes {len(failing)} public API "
         f"entries treaty {released} released:\n"
         + "".join(f"  {change}\n" for change in failing)
+        + stale_baseline_note(CHANGELOG.read_text(encoding="utf-8"), released)
         + "Restore them, or, if the break is meant, add a changelog.d/<issue>-<slug>.md "
         "fragment with a '### Breaking' entry saying how to migrate, so the release bumps "
         "the major version (docs/api.md)"
