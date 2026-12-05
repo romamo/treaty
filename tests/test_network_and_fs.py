@@ -204,12 +204,18 @@ def proxy() -> Iterator[Recording]:
 
 
 @pytest.fixture
-def refused() -> str:
-    """A local URL nothing listens on"""
+def refused() -> Iterator[str]:
+    """A local URL nothing listens on. On Linux the port stays bound, not listening, for
+    the whole test, so no other server is handed it and connections to it are refused
+    (#488)"""
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    return f"http://127.0.0.1:{port}"
+        url = f"http://127.0.0.1:{s.getsockname()[1]}"
+        if sys.platform == "linux":
+            yield url
+            return
+    # macOS drops a SYN to a bound, non-listening port instead of refusing; Windows unconfirmed
+    yield url
 
 
 # The app
