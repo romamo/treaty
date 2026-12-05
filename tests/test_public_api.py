@@ -736,7 +736,8 @@ def has_breaking_entry(text: str) -> bool:
 
 def changelog_since(changelog: str, released: str) -> str:
     """CHANGELOG.md's text from ``## [Unreleased]`` down to the heading of ``released``:
-    what is unreleased, and any release newer than the baseline"""
+    what is unreleased, and any pre-release newer than the baseline. A stable release newer
+    than it makes the baseline stale: the unreleased section alone is left (#481)"""
     lines = changelog.splitlines()
     starts = [i for i, line in enumerate(lines) if line.rstrip() == _UNRELEASED]
     if len(starts) != 1:
@@ -1134,9 +1135,9 @@ _CHANGELOG = """# Changelog
 """
 
 
-def test_the_changelog_since_the_baseline_holds_newer_releases_and_not_older_ones() -> None:
+def test_the_changelog_since_a_stale_baseline_holds_no_shipped_release() -> None:
     assert has_breaking_entry(changelog_since(_CHANGELOG, "2.0.0")) is False
-    assert has_breaking_entry(changelog_since(_CHANGELOG, "1.1.0")) is True
+    assert has_breaking_entry(changelog_since(_CHANGELOG, "1.1.0")) is False
 
 
 @pytest.mark.parametrize("released", ["3.0.0", "1.1"])
@@ -1149,6 +1150,86 @@ def test_the_baseline_names_a_stable_release() -> None:
     released, snapshot = _released()
     assert _VERSION.fullmatch(released)
     assert set(snapshot) == set(inventory())
+
+
+# A stale baseline: once a stable release newer than the baseline ships, its Breaking
+# entries excuse nothing; only the unreleased section and the fragments do (#481)
+
+_REMOVED = _with(App={"kind": "class", "methods": ["command"]})
+_NEWER = _CHANGELOG.replace(
+    "## [2.0.0] - 2026-12-01",
+    "## [2.1.0] - 2026-12-03\n\n### Fixed\n\n- w (#4)\n\n## [2.0.0] - 2026-12-01",
+)
+
+
+def test_a_stale_baseline_does_not_let_a_shipped_breaking_entry_excuse_a_removal() -> None:
+    changes = snapshot_changes(_BASE, _REMOVED)
+    assert changes
+    assert unexcused_changes(changes, [changelog_since(_CHANGELOG, "1.1.0")]) == changes
+    assert unexcused_changes(changes, [changelog_since(_NEWER, "1.1.0")]) == changes
+
+
+def test_the_same_removal_passes_once_the_baseline_is_refreshed() -> None:
+    # the 2.0.0 snapshot already lacks what 2.0.0 removed
+    changes = snapshot_changes(_REMOVED, _REMOVED)
+    assert unexcused_changes(changes, [changelog_since(_CHANGELOG, "2.0.0")]) == []
+    assert newest_release_after(_CHANGELOG, "2.0.0") is None
+
+
+def test_a_stale_baseline_with_no_removal_passes() -> None:
+    changes = snapshot_changes(_BASE, _with(Group={"kind": "class", "methods": ["command"]}))
+    assert changes == [Change("added", "exports/Group")]
+    assert unexcused_changes(changes, [changelog_since(_CHANGELOG, "1.1.0")]) == []
+
+
+@pytest.mark.parametrize(
+    ("changelog", "fragments"),
+    [
+        pytest.param(_CHANGELOG.replace("### Added", "### Breaking"), (), id="unreleased"),
+        pytest.param(_CHANGELOG, (_BREAKING,), id="fragment"),
+    ],
+)
+def test_a_stale_baseline_still_takes_an_unreleased_or_fragment_breaking_entry(
+    changelog: str, fragments: tuple[str, ...]
+) -> None:
+    texts = [changelog_since(changelog, "1.1.0"), *fragments]
+    assert unexcused_changes(snapshot_changes(_BASE, _REMOVED), texts) == []
+
+
+def test_a_stale_baseline_failure_names_the_newest_release_and_the_refresh_command() -> None:
+    assert newest_release_after(_NEWER, "1.1.0") == "2.1.0"
+    note = stale_baseline_note(_NEWER, "1.1.0")
+    assert "2.1.0" in note
+    assert "uv run python tests/test_public_api.py --released 2.1.0" in note
+    assert stale_baseline_note(_NEWER, "2.1.0") == ""
+
+
+@pytest.mark.parametrize(
+    "version", ["2.0.0rc1", "2.0.0a1", "2.0.0b2", "2.0.0.dev3", "2.0.0rc1.dev2"]
+)
+def test_a_prerelease_heading_does_not_make_the_baseline_stale(version: str) -> None:
+    changelog = _CHANGELOG.replace("## [2.0.0] - ", f"## [{version}] - ")
+    assert newest_release_after(changelog, "1.1.0") is None
+    assert stale_baseline_note(changelog, "1.1.0") == ""
+    assert has_breaking_entry(changelog_since(changelog, "1.1.0")) is True
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "## [2.0] - 2026-12-01",
+        "## [v2.0.0] - 2026-12-01",
+        "## [2.0.0-rc1] - 2026-12-01",
+        "## [2.0.0.post1] - 2026-12-01",
+        "## [2.0.0] 2026-12-01",
+        "## [2.0.0] - 2026-12",
+        "## 2.0.0 - 2026-12-01",
+    ],
+)
+def test_a_malformed_release_heading_fails_loudly(heading: str) -> None:
+    changelog = _CHANGELOG.replace("## [2.0.0] - 2026-12-01", heading)
+    with pytest.raises(ValueError, match=re.escape(heading)):
+        changelog_since(changelog, "1.1.0")
 
 
 # Framework error and warning codes are frozen by name (docs/api.md, #479)
