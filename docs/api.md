@@ -56,8 +56,14 @@ git fetch --tags origin
 uv run python tests/test_public_api.py --released X.Y.Z
 ```
 
-Until then the check reads the changelog from the older release on, so a Breaking entry
-the release already shipped still excuses a removal.
+Until then the baseline is stale: CHANGELOG.md has a stable release heading newer than the
+baseline's version. A stale baseline takes no excuse from a release that already shipped,
+so only the unreleased section and the `changelog.d/` fragments can excuse a removed or
+changed entry, and semver holds between the release and the refresh. When the release
+itself removed the entry, the failure names that release and the refresh command above,
+and the refresh clears it. A stale baseline with only added entries still passes. A
+pre-release heading (`2.0.0rc1`, `2.0.0.dev3`) doesn't make the baseline stale, and a `## `
+heading that is neither `## [Unreleased]` nor `## [X.Y.Z] - YYYY-MM-DD` fails the check.
 
 Decision key: **keep** (frozen as is), **private** (moved out of the public surface in the
 review), **rename**, **remove**.
