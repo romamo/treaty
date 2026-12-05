@@ -85,6 +85,48 @@ def _sample_manifest() -> dict[str, object]:
     return app.manifest()
 
 
+class _Init:
+    def initialized(self, ctx: Ctx) -> bool:
+        return True
+
+    def run(self, ctx: Ctx) -> None:
+        return None
+
+
+class _Credentials:
+    def active_scopes(self, ctx: Ctx) -> None:
+        return None
+
+
+class _Jobs:
+    def status(self, job_id: str, ctx: Ctx) -> treaty.Job | None:
+        return None
+
+    def cancel(self, job_id: str, ctx: Ctx) -> treaty.Job | None:
+        return None
+
+
+def _builtins() -> dict[str, list[str]]:
+    """Each built-in's path and its own flags (the global ones are ``manifest.flags``), of
+    an app with every option that registers a built-in on, so none is left out (#480)"""
+    app = App(
+        "tool",
+        version="1.0.0",
+        schema_changelog=Path("schema-changelog.json"),
+        mcp=treaty.McpServe(),
+        init=_Init(),
+        credentials=_Credentials(),
+        jobs=_Jobs(),
+    )
+    commands = app.manifest()["commands"]
+    assert isinstance(commands, dict)
+    return {
+        path: sorted(entry["flags"])
+        for path, entry in sorted(commands.items())
+        if entry.get("builtin") is True
+    }
+
+
 def _envelope_keys() -> list[str]:
     out = io.StringIO()
     App("tool", version="1.0.0").run(
@@ -372,6 +414,7 @@ def inventory() -> dict[str, object]:
             "command_entry": sorted(commands["show"]),
             "flags": sorted(manifest["flags"]),  # type: ignore[arg-type]
         },
+        "builtins": _builtins(),
         "exit_codes": {m.name: int(m) for m in treaty.FrameworkCode},
         "error_codes": list(codes.errors),
         "warning_codes": list(codes.warnings),

@@ -1,4 +1,83 @@
 {
+  "builtins": {
+    "audit-log": [
+      "command",
+      "limit",
+      "no-stream",
+      "since",
+      "timeout",
+      "trace-id",
+      "validate-only"
+    ],
+    "changelog": [
+      "since",
+      "validate-only"
+    ],
+    "check-permissions": [
+      "for",
+      "validate-only"
+    ],
+    "cleanup": [
+      "confirm-destructive",
+      "dry-run",
+      "idempotency-key",
+      "min-age",
+      "scope",
+      "validate-only"
+    ],
+    "completion": [
+      "shell",
+      "validate-only"
+    ],
+    "doctor": [
+      "validate-only"
+    ],
+    "exec": [
+      "dry-run",
+      "ignore-errors",
+      "input-file",
+      "validate-only"
+    ],
+    "generate-skills": [
+      "idempotency-key",
+      "output-dir",
+      "validate-only"
+    ],
+    "init": [
+      "idempotency-key",
+      "validate-only"
+    ],
+    "job.cancel": [
+      "idempotency-key",
+      "job-id",
+      "validate-only"
+    ],
+    "job.status": [
+      "job-id",
+      "validate-only"
+    ],
+    "manifest": [
+      "etag",
+      "validate-only"
+    ],
+    "mcp-validate": [
+      "mcp-schema-file",
+      "validate-only"
+    ],
+    "mcp.serve": [
+      "list-tools",
+      "timeout",
+      "validate-only"
+    ],
+    "status": [
+      "show-side-effects",
+      "show-state-files",
+      "validate-only"
+    ],
+    "version": [
+      "validate-only"
+    ]
+  },
   "env": {
     "prefixed": [
       "AUDIT_LOG",

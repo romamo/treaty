@@ -234,6 +234,10 @@ above). `Ctx.config` was already private (`_config_file`, workstream 02).
   `error.code` it answers there, when the scan of its handler sees them all
 - `framework_version` is treaty's version; the app's version is `meta.tool_version`. Before
   the review it carried the app's version
+- Built-in commands and their flags: the snapshot's `builtins` maps each built-in's path
+  to its own flags (the global ones are `manifest.flags`), read from the manifest of an
+  app with every option that registers one on (`schema_changelog=`, `mcp=`, `init=`,
+  `credentials=`, `jobs=`); a removed built-in or flag is Removed, a new one Added
 
 Versioning: the envelope and manifest follow the spec schemas they validate against. A new
 optional key keeps the contract; removing a key or changing what one means is a major
