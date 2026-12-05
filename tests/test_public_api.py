@@ -857,6 +857,99 @@ def test_the_baseline_names_a_stable_release() -> None:
     assert set(snapshot) == set(inventory())
 
 
+# Framework error and warning codes are frozen by name (docs/api.md, #479)
+
+_CODES: dict[str, object] = {
+    **_BASE,
+    "error_codes": ["LOCK_HELD", "SCHEMA_DRIFT_DETECTED"],
+    "warning_codes": ["CWD_CHANGED", "GUI_SKIPPED"],
+}
+
+
+@pytest.mark.parametrize(
+    ("current", "removed"),
+    [
+        pytest.param(
+            {**_CODES, "error_codes": ["LOCK_HELD"]},
+            "error_codes[SCHEMA_DRIFT_DETECTED]",
+            id="error",
+        ),
+        pytest.param(
+            {**_CODES, "warning_codes": ["CWD_CHANGED"]}, "warning_codes[GUI_SKIPPED]", id="warning"
+        ),
+    ],
+)
+def test_a_dropped_framework_code_needs_a_breaking_entry(
+    current: dict[str, object], removed: str
+) -> None:
+    changes = snapshot_changes(_CODES, current)
+    assert changes == [Change("removed", removed)]
+    assert unexcused_changes(changes, []) == changes
+    assert unexcused_changes(changes, ["", _BREAKING]) == []
+
+
+def test_a_new_framework_code_passes_without_a_breaking_entry() -> None:
+    current = {**_CODES, "error_codes": ["LOCK_HELD", "NEW_CODE", "SCHEMA_DRIFT_DETECTED"]}
+    changes = snapshot_changes(_CODES, current)
+    assert changes == [Change("added", "error_codes[NEW_CODE]")]
+    assert unexcused_changes(changes, []) == []
+
+
+def test_the_snapshot_lists_the_framework_codes_treaty_emits() -> None:
+    snapshot = inventory()
+    errors, warnings = snapshot["error_codes"], snapshot["warning_codes"]
+    assert isinstance(errors, list) and isinstance(warnings, list)
+    assert errors == sorted(set(errors)) and warnings == sorted(set(warnings))
+    assert {
+        "AUDIT_LOG_DISABLED",
+        "HANDLER_CRASHED",
+        "IDEMPOTENCY_KEY_REUSED",
+        "SCHEMA_DRIFT_DETECTED",
+        "UNAUTHENTICATED",
+    } <= set(errors)
+    assert {"DEPRECATED", "FIELD_TRUNCATED", "GUI_SKIPPED", "UNTRUSTED_CONTENT"} <= set(warnings)
+
+
+_SCANNED = {
+    "_a.py": 'LOCK_HELD = "LOCK_HELD"\n',
+    "_b.py": """from ._a import LOCK_HELD
+
+DRIFT = "SCHEMA_DRIFT_DETECTED"
+
+
+def fail(path, code):
+    raise CliExit(NAME, path, code=code)
+
+
+def run(ctx, flag):
+    fail("p", "VIA_HELPER")
+    fail("p", code="VIA_KEYWORD")
+    ctx.warn("SOME_WARNING", "message")
+    WarningDetail(code="DETAIL_WARNING", message="message")
+    for code, what in [("FROM_TUPLE", 1)]:
+        ctx.warn(code, what)
+    if flag:
+        raise CliExit(NAME, "x", code=LOCK_HELD)
+    raise CliExit(NAME, "x", code=DRIFT if flag else ctx.code)
+""",
+}
+
+
+def test_the_code_scan_follows_constants_helpers_and_tuples(tmp_path: Path) -> None:
+    for name, text in _SCANNED.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    codes = framework_codes(tmp_path)
+    assert codes.errors == ("LOCK_HELD", "SCHEMA_DRIFT_DETECTED", "VIA_HELPER", "VIA_KEYWORD")
+    assert codes.warnings == ("DETAIL_WARNING", "FROM_TUPLE", "SOME_WARNING")
+    assert codes.opaque == ("_b:19: CliExit(code=DRIFT if flag else ctx.code)",)
+
+
+def test_a_code_that_is_not_upper_snake_case_fails_the_scan(tmp_path: Path) -> None:
+    (tmp_path / "_c.py").write_text('CliExit(NAME, "x", code="lower")\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="lower"):
+        framework_codes(tmp_path)
+
+
 def _write_released_baseline(released: str) -> None:
     """Write the baseline from tag ``v<released>``'s snapshot"""
     if not _VERSION.fullmatch(released):
