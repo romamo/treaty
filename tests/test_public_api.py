@@ -199,6 +199,17 @@ class _CodeScan:
                 self.owners[id(child)] = cls if is_init and cls is not None else child.name
             elif isinstance(child, ast.Call):
                 self.calls.append(_Call(module, function, child))
+            elif isinstance(child, ast.Assign) and any(
+                isinstance(t, ast.Attribute)
+                and t.attr == "code"
+                and isinstance(t.value, ast.Name)
+                and t.value.id == "self"
+                for t in child.targets
+            ):
+                # ``self.code = code`` reads as a ``code=`` keyword, so a constructor that
+                # takes the code positionally, as ``InputRequired`` does, is followed too
+                store = ast.Call(ast.Name("self.code"), [], [ast.keyword("code", child.value)])
+                self.calls.append(_Call(module, function, ast.copy_location(store, child)))
             self._index(child, module, inner, owner)
 
     def run(self) -> FrameworkCodes:
@@ -1144,6 +1155,7 @@ def test_the_snapshot_lists_the_framework_codes_treaty_emits() -> None:
         "AUDIT_LOG_DISABLED",
         "HANDLER_CRASHED",
         "IDEMPOTENCY_KEY_REUSED",
+        "INPUT_REQUIRED",
         "SCHEMA_DRIFT_DETECTED",
         "UNAUTHENTICATED",
     } <= set(errors)
@@ -1182,6 +1194,21 @@ def test_the_code_scan_follows_constants_helpers_and_tuples(tmp_path: Path) -> N
     assert codes.errors == ("LOCK_HELD", "SCHEMA_DRIFT_DETECTED", "VIA_HELPER", "VIA_KEYWORD")
     assert codes.warnings == ("DETAIL_WARNING", "FROM_TUPLE", "SOME_WARNING")
     assert codes.opaque == ("_b:19: CliExit(code=DRIFT if flag else ctx.code)",)
+
+
+_STORED = """class Needed(BaseException):
+    def __init__(self, code, message):
+        self.code = code
+
+
+def ask():
+    raise Needed("INPUT_REQUIRED", "message")
+"""
+
+
+def test_the_code_scan_follows_a_code_a_constructor_stores(tmp_path: Path) -> None:
+    (tmp_path / "_d.py").write_text(_STORED, encoding="utf-8")
+    assert framework_codes(tmp_path).errors == ("INPUT_REQUIRED",)
 
 
 def test_a_code_that_is_not_upper_snake_case_fails_the_scan(tmp_path: Path) -> None:

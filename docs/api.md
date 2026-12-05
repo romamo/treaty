@@ -252,8 +252,9 @@ Framework `error.code` and warning codes are frozen by name: an agent branches o
 New codes may be added in a minor release.
 
 The snapshot lists them as `error_codes` and `warning_codes`, read from `src/treaty` by an
-AST scan in `tests/test_public_api.py`: a code is the `code=` keyword of any call, or the
-first argument of `WarningDetail`, `ctx.warn`, and the run's own warning calls. The scan
+AST scan in `tests/test_public_api.py`: a code is the `code=` keyword of any call, the
+value a constructor stores as `self.code`, or the first argument of `WarningDetail`,
+`ctx.warn`, and the run's own warning calls. The scan
 follows a string literal, a module constant (imported from another treaty module too), a
 conditional or `or` of those, a local variable assigned one, a variable unpacked from the
 function's tuple literals, and a helper's parameter to the helper's callers. It can't see a
