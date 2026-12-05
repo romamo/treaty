@@ -1217,6 +1217,68 @@ def test_a_code_that_is_not_upper_snake_case_fails_the_scan(tmp_path: Path) -> N
         framework_codes(tmp_path)
 
 
+# Built-in commands and their flags are part of the contract (#480)
+
+_BUILTINS: dict[str, object] = {
+    **_BASE,
+    "builtins": {
+        "cleanup": ["confirm-destructive", "dry-run", "validate-only"],
+        "doctor": ["validate-only"],
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("builtins", "removed"),
+    [
+        pytest.param(
+            {"cleanup": ["confirm-destructive", "dry-run", "validate-only"]},
+            "builtins/doctor",
+            id="builtin",
+        ),
+        pytest.param(
+            {"cleanup": ["confirm-destructive", "validate-only"], "doctor": ["validate-only"]},
+            "builtins/cleanup[dry-run]",
+            id="flag",
+        ),
+    ],
+)
+def test_a_dropped_builtin_or_builtin_flag_needs_a_breaking_entry(
+    builtins: dict[str, object], removed: str
+) -> None:
+    changes = snapshot_changes(_BUILTINS, {**_BUILTINS, "builtins": builtins})
+    assert changes == [Change("removed", removed)]
+    assert unexcused_changes(changes, []) == changes
+    assert unexcused_changes(changes, ["", _BREAKING]) == []
+
+
+def test_a_new_builtin_or_builtin_flag_passes_without_a_breaking_entry() -> None:
+    builtins = {
+        "cleanup": ["confirm-destructive", "dry-run", "scope", "validate-only"],
+        "doctor": ["validate-only"],
+        "status": ["validate-only"],
+    }
+    changes = snapshot_changes(_BUILTINS, {**_BUILTINS, "builtins": builtins})
+    assert changes == [
+        Change("added", "builtins/cleanup[scope]"),
+        Change("added", "builtins/status"),
+    ]
+    assert unexcused_changes(changes, []) == []
+
+
+def test_the_snapshot_lists_every_builtin_and_its_flags() -> None:
+    snapshot = inventory()
+    builtins, manifest = snapshot["builtins"], snapshot["manifest"]
+    assert isinstance(builtins, dict) and isinstance(manifest, dict)
+    always = {"cleanup", "completion", "doctor", "exec", "manifest", "status", "version"}
+    optional = {"changelog", "check-permissions", "init", "job.cancel", "job.status", "mcp.serve"}
+    assert always | optional <= set(builtins)
+    assert {"confirm-destructive", "dry-run", "scope"} <= set(builtins["cleanup"])
+    for flags in builtins.values():
+        assert flags == sorted(set(flags))
+        assert not set(flags) & set(manifest["flags"])
+
+
 def _write_released_baseline(released: str) -> None:
     """Write the baseline from tag ``v<released>``'s snapshot"""
     if not _VERSION.fullmatch(released):
