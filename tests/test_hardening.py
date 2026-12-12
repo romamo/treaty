@@ -330,10 +330,21 @@ def test_a_signal_cancels_an_async_handler_and_releases_its_resources(command: s
     proc.send_signal(signal.SIGINT)
     started = time.monotonic()
     out, err = proc.communicate(timeout=10)
-    assert time.monotonic() - started < 1.5, err  # well inside the 2 s grace: not waited out
+    took = time.monotonic() - started
+    assert took < 1.5, err  # well inside the 2 s grace: not waited out
     assert proc.returncode == 130, err
     assert json.loads(out)["error"]["code"] == "CANCELLED"
-    assert err.index("handler finally") < err.index("released")
+    assert_finally_then_released(out, err, took)
+
+
+def assert_finally_then_released(out: str, err: str, took: float) -> None:
+    """The handler's finally ran before its resource's release; a failure shows which line
+    is missing, the envelope (its warnings, such as a CLEANUP_FAILED), and how long the
+    run took after the signal (#490)"""
+    shown = f"after {took:.2f}s\nstdout: {out}\nstderr: {err}"
+    assert "handler finally" in err, shown
+    assert "released" in err, shown
+    assert err.index("handler finally") < err.index("released"), shown
 
 
 @needs_posix_signals
@@ -357,10 +368,11 @@ def test_a_signal_that_does_not_wake_the_main_thread_still_cancels_an_async_hand
     assert proc.stderr.readline() == "started\n"  # written just after the signal was raised
     started = time.monotonic()
     out, err = proc.communicate(timeout=10)
-    assert time.monotonic() - started < 5, err  # not held until the handler or timeout ends
+    took = time.monotonic() - started
+    assert took < 5, err  # not held until the handler or timeout ends
     assert proc.returncode == 130, err
     assert json.loads(out)["error"]["code"] == "CANCELLED"
-    assert err.index("handler finally") < err.index("released")
+    assert_finally_then_released(out, err, took)
 
 
 class SignallingStdin(io.StringIO):
