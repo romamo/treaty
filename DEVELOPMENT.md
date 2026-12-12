@@ -29,3 +29,10 @@ The coding rules for this repository. Every change follows them, whoever makes i
 ## GitHub
 
 - **No new repositories**: never create a GitHub repository; the maintainer creates them
+
+## This repository
+
+The settled decisions in `DECISIONS.md` refine the rules above; where they differ, the decision wins.
+
+- **Broad catches around user code** (D-2): `except Exception` or `BaseException` appears only around user code (the handler, `__post_init__`, a scalar's `parse=` or `serialize=`, renderers, hooks) or to re-raise on another thread, each marked `# noqa: BLE001 - <reason>`; everywhere else, fail fast with specific exception types
+- **Python 3.14 is the floor** (D-3): `requires-python` stays `>=3.14`; the latest-Python rule above doesn't raise it
