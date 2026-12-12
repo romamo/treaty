@@ -1,6 +1,8 @@
 <!-- cli-version: 1.1.0 -->
 # AGENTS.md
 
+Coding rules for every change in this repository: [DEVELOPMENT.md](DEVELOPMENT.md)
+
 ## Installation
 
 Both install commands are non-interactive, read no stdin, open no browser, and exit 0
