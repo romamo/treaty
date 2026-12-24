@@ -12,10 +12,7 @@ treaty is a Python CLI framework that makes command-line tools safe and cheap fo
 
 ## Goals
 
-- G-1: Full CLI Agent Spec conformance: every check of the spec's kit passes at all three levels
 - G-2: A stable 1.0 with a frozen public API, semver after it
-- G-3: An agent drives a treaty CLI right from one manifest call: fewer turns and tokens than argparse or click on the benchmark
-- G-4: Adoption without reading the spec: treaty init and treaty audit lead a CLI to conformance
 - G-5: Held: CI on a pull request stays fast enough for an agent to wait on it. Threshold: median at most 3 minutes and p90 at most 10 minutes over the last 14 days, per head commit from its first run's start to its last run's end. Source: pull-request runs of the CI workflow, read by the portfolio's morning brief
 
 ## Non-goals
@@ -24,6 +21,7 @@ treaty is a Python CLI framework that makes command-line tools safe and cheap fo
 - N-2: Python below 3.14
 - N-3: Exposing argparse or any parser objects in the public API
 - N-4: Mounting App instances as sub-apps
+- N-5: New capabilities while treaty is in maintenance (since 2026-12-23): work is fixes, security, compatibility, and what a CLI already built on treaty needs
 
 ## Quality bar
 
