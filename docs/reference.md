@@ -625,7 +625,10 @@ result or exits `10` with `IDEMPOTENCY_KEY_BUSY`. An unusable state directory or
 record exits `4` (`STATE_DIR_UNWRITABLE`, `IDEMPOTENCY_RECORD_CORRUPT`).
 
 A handler that raises anything else exits `1` with `HANDLER_CRASHED`, naming the exception;
-the traceback goes to stderr with secret values redacted. A result or `Exit` payload the
+the traceback goes to stderr with secret values redacted. In both, a value the exception's
+text writes under a credential's name is `[REDACTED]` too, as in a library's log record (see
+"Logging and verbosity"); the message of an `Exit` a command raises is its own and is
+redacted only of declared secrets. A result or `Exit` payload the
 framework cannot serialize exits `1` with `INVALID_OUTPUT` or `INVALID_EXIT`. An
 `INVALID_OUTPUT` names the field that failed in its message and in `context.path`, such
 as `brackets[1].hi`, or `[2].hi` at the top of a list.
@@ -651,7 +654,10 @@ only colors (where the run may color) of its terminal escapes stay. Both reach s
 line at a time, redacted whole, so a secret split across two writes, and each line of a
 multi-line secret such as a PEM key, prints as `[REDACTED]`: a line without its end waits
 for its newline or carriage return, the next envelope, or the end of the run, so a
-`ctx.log` line written in between comes first. `App.run()` swaps
+`ctx.log` line written in between comes first. A value printed under a credential's name
+(`Cookie: ...`, `?token=...`) is `[REDACTED]` on stderr and in the warning, though nobody
+declared it, as in a library's log record; a delegated tool's own output and what an
+`App.call` prints on the host's stdout keep it. `App.run()` swaps
 only `sys.stdout`. A library that prints on import is caught when the entry module calls
 `treaty.intercept_stdout()` before importing the app, as the `entry.py` of `treaty init`
 does (REQ-F-060). Under

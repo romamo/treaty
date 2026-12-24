@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from treaty import App, Ctx, NoArgs
+from treaty._redact import mask_credentials
 
 LEAK = "s3cr3t.V4lue"
 MASK = "[REDACTED]"
@@ -200,3 +201,7 @@ def test_a_print_after_the_timeout_never_shows_a_credential(tmp_path: Path) -> N
         """,
     )
     assert out == "" and err == f"token={MASK}\n"
+
+
+def test_the_rest_of_a_value_a_long_line_split_is_masked() -> None:
+    assert mask_credentials(f"token={MASK}t.V4lue&n=1") == f"token={MASK}&n=1"

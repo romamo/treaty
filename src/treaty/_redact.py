@@ -258,7 +258,7 @@ def line_fragments(spellings: Collection[str], shortest: int) -> set[str]:
     }
 
 
-# The text of a library's log record. ``crumb`` is Yahoo's request token, and the others
+# The text a library logs, prints, or raises. ``crumb`` is Yahoo's request token, and the others
 # are whole words ``secret_field`` cannot split
 _TEXT_SECRET_WORDS = frozenset({"crumb", "csrf", "csrftoken", "jwt", "sessionid"})
 _WHOLE_LINE = frozenset({"authorization", "proxy-authorization", "cookie", "cookies", "set-cookie"})
@@ -282,9 +282,9 @@ _BEARER = re.compile(r"\b(bearer[ \t]++)(?=[^\s\d]*+\d)[\w.~+/=-]{8,}+", re.IGNO
 def mask_credentials(text: str) -> str:
     """``text`` with ``[REDACTED]`` for each value written under a credential's name, such
     as ``crumb = '...'``, ``Cookie: ...``, ``"api_key": "..."``, or ``?token=...``, and for
-    a bearer token, a cookie jar's values, and a password in a URL (REQ-F-051). For a
-    library's log record: its secrets were never declared, so only the text tells them. A
-    value written without its name, as in ``got abc123``, is not found"""
+    a bearer token, a cookie jar's values, and a password in a URL (REQ-F-051). For what a
+    library logs, prints, or raises: its secrets were never declared, so only the text
+    tells them. A value written without its name, as in ``got abc123``, is not found"""
     parts: list[str] = []
     done = 0
     line_end = -1
@@ -323,10 +323,15 @@ def _value(text: str, name: re.Match[str], line_end: int) -> tuple[int, int]:
         return opening.end(), _closing(text, opening, line_end)
     if name["name"].lower() in _WHOLE_LINE:
         return at, line_end
-    if text.startswith(REDACTED, at):
-        return at, at
-    bare = _BARE.match(text, at)
+    # What follows a mask is the rest of a value a long line's cut split
+    masked = at + len(REDACTED) if text.startswith(REDACTED, at) else at
+    bare = _BARE.match(text, masked)
     return at, at if bare is None else bare.end()
+
+
+def masking(redact: Callable[[str], str]) -> Callable[[str], str]:
+    """``redact``, the declared secrets whole, then ``mask_credentials``"""
+    return lambda text: mask_credentials(redact(text))
 
 
 def _closing(text: str, opening: re.Match[str], limit: int) -> int:

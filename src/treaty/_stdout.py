@@ -41,6 +41,7 @@ from typing import Any
 
 from ._envelope import clean, open_escape, strip_escapes, terminal_text
 from ._mode import color_allowed
+from ._redact import mask_credentials
 
 TEXT_CAP = 4096
 """Characters of captured text a ``THIRD_PARTY_STDOUT`` warning carries"""
@@ -471,14 +472,15 @@ class Interceptor:
         self._emit(self._lines.add(text, self._redaction(), color=self.color))
 
     def _redaction(self) -> Callable[[str], str]:
-        """Every attached run's secrets, and those of a ``sync`` that gave up"""
+        """Every attached run's secrets, those of a ``sync`` that gave up, and what only
+        its name in the text gives away (REQ-F-051)"""
         lingering = self._lingering
 
         def redact(text: str) -> str:
             text = _redact(text)
             for _, more in lingering:
                 text = more(text)
-            return text
+            return mask_credentials(text)
 
         return redact
 
