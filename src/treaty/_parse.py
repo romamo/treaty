@@ -18,7 +18,6 @@ from typing import Any, NoReturn
 
 from ._command import ARGV_KEY, Command, OptionPlacement
 from ._declare import shell_safe
-from ._dispatch import invalid_json
 from ._envnames import read_env
 from ._errors import ArgsCrashed, ArgsRefused, ParseError
 from ._flags import (
@@ -44,7 +43,6 @@ from ._framework import (
     switch_value,
 )
 from ._idempotency import IdempotencyKey
-from ._json5 import JsonFloat, Unreadable, loads_forgiving
 from ._lines import INPUT_LINES_FLAG, INPUT_LINES_KEY, Lines, StdinInput, input_lines
 from ._page import Limit, Position
 from ._paths import check_path
@@ -927,6 +925,9 @@ def _from_named(exc: ParseError, var: str) -> ParseError:
 
 def _decode_raw_payload(raw: str) -> Mapping[str, object]:
     """Strict JSON, or the JSON5 forms agents write (REQ-F-059)"""
+    from ._dispatch import invalid_json
+    from ._json5 import Unreadable, loads_forgiving
+
     try:
         decoded = loads_forgiving(raw)
     except Unreadable as exc:
@@ -943,6 +944,9 @@ def _decode_raw_payload(raw: str) -> Mapping[str, object]:
 def _decode_object(raw: str, flag: str, where: str) -> object:
     """An object field's argv value: strict JSON, or the JSON5 forms agents write; one
     holds no secret, since registration refuses one in an object"""
+    from ._dispatch import invalid_json
+    from ._json5 import Unreadable, loads_forgiving
+
     what = f"--{flag}" if where == flag else f"--{flag} ({where})"
     try:
         return loads_forgiving(raw)
@@ -1419,6 +1423,8 @@ def _decimal_text(value: object, flag: str) -> str:
     checks: an integer is exact, a number read from JSON keeps its source text, and a
     Python caller's ``Decimal`` is its own. A float from elsewhere, such as an MCP client's
     or a TOML file's, may already have lost digits, so it is refused"""
+    from ._json5 import JsonFloat
+
     if isinstance(value, JsonFloat):
         return value.text
     if isinstance(value, int) and not isinstance(value, bool):

@@ -14,7 +14,6 @@ from ._envelope import visible
 from ._mode import Format
 from ._values import CommandPath
 
-COMPLETION_PATH = CommandPath("completion")
 FORMAT_FLAG = "format"
 _DESCRIPTION_CHARS = 72
 _UNSAFE = re.compile(r"[^A-Za-z0-9_]")

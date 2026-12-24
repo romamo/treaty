@@ -29,7 +29,6 @@ from ._declare import (
     derive_subprocess,
 )
 from ._deprecation import Deprecated
-from ._deps import Version, check_required_tools
 from ._effect import can_carry, lists_unrequired, with_replay_effect
 from ._env import SESSION, app_var
 from ._errors import ParseError, RegistrationError
@@ -72,6 +71,7 @@ from ._values import (
 
 if TYPE_CHECKING:
     from ._adapters import OutputAdapters
+    from ._deps import Version
     from ._records import RecordSpec  # imports the parser, which imports this module
 
 Handler = Callable[..., Any]
@@ -563,6 +563,14 @@ GLOBAL_FLAGS = frozenset({"format", "help", "max-output", "schema"})
 GLOBAL_SHORTS = {"h": "help"}
 
 
+def _tools(
+    path: CommandPath, declared: Mapping[str, str | None] | Sequence[str]
+) -> dict[str, Version | None]:
+    from ._deps import check_required_tools  # only a command that declares some
+
+    return check_required_tools(str(path), declared)
+
+
 def build_command(
     fn: Handler,
     *,
@@ -1035,9 +1043,7 @@ def build_command(
         subprocess=child,
         shell_checked=() if declared_child is None else declared_child.user_controlled_args,
         platform=check_platform(str(path), platform),
-        required_tools=check_required_tools(
-            str(path), {} if required_tools is None else required_tools
-        ),
+        required_tools={} if required_tools is None else _tools(path, required_tools),
         filesystem_side_effects=check_side_effects(
             str(path), filesystem_side_effects, project_root
         ),

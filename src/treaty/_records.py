@@ -35,7 +35,6 @@ from dataclasses import dataclass
 from ._adapters import OutputAdapters
 from ._errors import CliExit, ParseError, RegistrationError, SchemaError
 from ._flags import apply_scalar
-from ._json5 import loads_strict
 from ._lines import Lines
 from ._parse import check_json_base
 from ._protect import SOURCE_KEY, TRUSTED_KEY, protect
@@ -248,6 +247,8 @@ class Records(Iterator[object]):
         line = self._lines.number
         if not text.strip():
             return
+        from ._json5 import loads_strict
+
         try:
             # As exec reads a plan line: a Decimal field keeps the number as written
             value = loads_strict(text)

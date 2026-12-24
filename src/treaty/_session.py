@@ -18,10 +18,8 @@ from __future__ import annotations
 import math
 import os
 import shlex
-import shutil
 import stat
 import sys
-import tempfile
 import threading
 import time
 import uuid
@@ -59,7 +57,11 @@ class SessionRoot:
     def of(cls, app_name: str, env: Mapping[str, str], instance: InstanceId | None) -> SessionRoot:
         """The run's temp directory (``TMPDIR``, ``TEMP``, ``TMP``, else the system's),
         one directory per user"""
-        base = env.get("TMPDIR") or env.get("TEMP") or env.get("TMP") or tempfile.gettempdir()
+        base = env.get("TMPDIR") or env.get("TEMP") or env.get("TMP")
+        if not base:
+            import tempfile
+
+            base = tempfile.gettempdir()
         user = f"-{os.getuid()}" if hasattr(os, "getuid") else ""
         return cls(Path(base).absolute() / f"{app_name}{user}", instance)
 
@@ -128,6 +130,8 @@ def _removed(path: Path) -> None:
     def gone(function: object, name: str, exc: BaseException) -> None:
         if not isinstance(exc, FileNotFoundError):
             raise exc
+
+    import shutil
 
     shutil.rmtree(path, onexc=gone)
 

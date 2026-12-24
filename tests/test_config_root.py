@@ -353,3 +353,9 @@ def test_the_argument_must_be_a_path_and_the_variable_no_settings_name() -> None
     clash = App("fleet", version="1.0.0", settings=Settings, config_root_env="FLEET_REGION")
     with pytest.raises(RegistrationError, match="is read for setting region"):
         clash.call("version", {}, env={})
+
+
+def test_a_built_in_argument_of_that_name_must_be_a_path_too() -> None:
+    app = App("fleet", version="1.0.0", config_root_flag="scope")
+    with pytest.raises(RegistrationError, match="cleanup: --scope names the project directory"):
+        app.call("version", {}, env={})

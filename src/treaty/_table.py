@@ -3,7 +3,6 @@ per item (REQ-O-001)."""
 
 from __future__ import annotations
 
-import csv
 import io
 import json
 
@@ -51,6 +50,8 @@ class Table:
         if delimiter == "\t":
             lines = [header, *([_cell(row.get(key)) for key in header] for row in rows)]
             return "".join("\t".join(map(_escape, line)) + "\n" for line in lines)
+        import csv
+
         out = io.StringIO()
         writer = csv.writer(out, delimiter=delimiter, lineterminator="\n")
         writer.writerow([visible(key, _CSV_KEEP) for key in header])

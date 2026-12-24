@@ -21,10 +21,8 @@ import queue
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
-import webbrowser
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum, StrEnum
@@ -277,6 +275,8 @@ class Processes:
         argvs = [_argv(stage) for stage in stages]
         if not argvs:
             raise TypeError("a pipeline needs at least one stage")
+        import tempfile
+
         seconds = self._seconds(timeout, argvs[0])
         pipeline = len(argvs) > 1
         end = None if seconds is None else time.monotonic() + seconds
@@ -392,6 +392,8 @@ class Processes:
             if self.headless_behavior is HeadlessBehavior.EMIT_IN_OUTPUT:
                 self.suppressed_url = url
             return False
+        import webbrowser
+
         return webbrowser.open(url)
 
     def spawn(
