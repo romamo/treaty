@@ -21,7 +21,7 @@ treaty is a Python CLI framework that makes command-line tools safe and cheap fo
 - N-2: Python below 3.14
 - N-3: Exposing argparse or any parser objects in the public API
 - N-4: Mounting App instances as sub-apps
-- N-5: New capabilities while treaty is in maintenance (since 2026-12-23): work is fixes, security, compatibility, and what a CLI already built on treaty needs
+- N-5: Capabilities no CLI built on treaty needs: a new one starts from a named CLI that is blocked or carries a workaround without it
 
 ## Quality bar
 
