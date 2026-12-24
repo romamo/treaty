@@ -683,7 +683,10 @@ that command only, where the long forms still work. The manifest keeps them out 
 Records of Python's `logging` module, a library's included, go the same way by their own
 level: a WARNING or ERROR record is written as a `warn` or `error` line wherever
 `log_error` is, INFO where `ctx.log` is, and DEBUG under `--debug`, each redacted, with
-the logger's name in `fields.logger`. A handler sits on the root logger for the whole run,
+the logger's name in `fields.logger`. A library's secrets were never declared, so a value
+in the text of its record is also `[REDACTED]` when it is written under a credential's name
+(`crumb = '...'`, `Cookie: ...`, `?token=...`), as a bearer token, or as a password in a URL
+(REQ-F-051); one written without its name is not found. A handler sits on the root logger for the whole run,
 `App.call` included, and the root's level is lowered for the run when it would hide what
 the run shows, then restored; so no record falls through to `logging.lastResort`, which
 writes to `sys.stderr` unredacted. A handler abandoned at its timeout keeps it on the

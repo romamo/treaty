@@ -279,6 +279,7 @@ from ._redact import (
     OMITTED,
     REDACTED,
     line_fragments,
+    mask_credentials,
     redacted,
     replacer,
     scrub,
@@ -3488,7 +3489,7 @@ class _Records(logging.Handler):
             message = str(record.msg)
         shown = logging.makeLogRecord(record.__dict__)
         shown.msg, shown.args = message, None
-        stream.write(self.redact(resort.format(shown)) + "\n")
+        stream.write(mask_credentials(self.redact(resort.format(shown))) + "\n")
         stream.flush()
 
     def _handled_elsewhere(self, record: logging.LogRecord) -> bool:
@@ -5234,6 +5235,8 @@ class _Run:
             # handlers report rather than raise into the call: its template, then
             message = str(record.msg)
             fields["format_error"] = type(exc).__name__
+        # A declared secret first, whole, then what only its name in the text gives away
+        message = mask_credentials(self._redact_everywhere(message))
         # This run's own secrets too: a record can arrive as the run detaches
         self._log_line(level, message, fields, self._redact_everywhere, self.mode)
 
