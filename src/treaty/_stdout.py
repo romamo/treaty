@@ -33,7 +33,6 @@ import io
 import json
 import os
 import sys
-import tempfile
 import threading
 import uuid
 from collections.abc import Callable
@@ -135,6 +134,8 @@ def _spool() -> tuple[int, int]:
     descriptor, appending, and a read descriptor of its own, so reading it never moves
     where a write lands. Unlike a pipe, a write to it never blocks for want of a reader.
     It is gone from the disk once both are closed, at the latest as the process exits"""
+    import tempfile
+
     made, path = tempfile.mkstemp(prefix="treaty-stdout-")
     os.close(made)
     # Windows: deleted as the last handle closes, each open sharing the delete

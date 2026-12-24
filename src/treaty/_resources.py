@@ -15,13 +15,15 @@ import inspect
 import typing
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
-from ._aio import Loop
 from ._context import Ctx
 from ._errors import RegistrationError
 from ._subprocess import GRACE_SECONDS
 from ._types import signature, type_hints
+
+if TYPE_CHECKING:
+    from ._aio import Loop
 
 
 @dataclass(frozen=True, slots=True)

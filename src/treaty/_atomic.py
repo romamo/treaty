@@ -16,7 +16,6 @@ import errno
 import os
 import stat
 import sys
-import tempfile
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -101,6 +100,8 @@ def write_atomic_bytes(path: Path, data: bytes, *, new_mode: int = 0o600) -> Non
     and an existing one keeps its mode. Any failure before the rename leaves the old file
     as it was, and the temporary file is removed. A symlink stays a symlink: its target
     is what gets replaced."""
+    import tempfile
+
     path = path.resolve()
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else new_mode
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")

@@ -16,8 +16,7 @@ from ._command import (
     Command,
     DangerLevel,
 )
-from ._completion import COMPLETION_PATH
-from ._deps import ANY_VERSION
+from ._command_table import COMPLETION_PATH
 from ._env import (
     CONFIG,
     CONTEXT,
@@ -620,6 +619,8 @@ def command_entry(
     if command.platform:
         out["platform"] = list(command.platform)  # REQ-C-018
     if command.required_tools:
+        from ._deps import ANY_VERSION
+
         out["required_tools"] = {
             t: ANY_VERSION if v is None else v.value
             for t, v in sorted(command.required_tools.items())

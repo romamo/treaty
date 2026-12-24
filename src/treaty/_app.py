@@ -41,7 +41,6 @@ from pathlib import Path
 from typing import IO, Any, Literal, NoReturn, TextIO, TypeGuard, cast
 
 from ._adapters import OutputAdapter
-from ._aio import AsyncEvents, Loop, unfinished, within
 from ._args_adapter import ArgsAdapter, ArgsAdapters
 from ._atomic import write_atomic, write_atomic_bytes
 from ._auth import (
@@ -59,17 +58,6 @@ from ._auth import (
     scope_set,
 )
 from ._batch import Batch, ItemError
-from ._builtins import (
-    AUDIT_LOG_PATH,
-    register_audit_log,
-    register_changelog,
-    register_cleanup,
-    register_completion,
-    register_doctor,
-    register_generate_skills,
-    register_mcp_validate,
-    register_status,
-)
 from ._cache import Cache, CachePolicy, cache_dir
 from ._cap import (
     DEFAULT_CAP,
@@ -84,7 +72,6 @@ from ._cap import (
     record_cut,
     record_dropped,
 )
-from ._changelog import load_changelog
 from ._command import (
     ARGV_KEY,
     DEFAULT_HEARTBEAT_MS,
@@ -104,13 +91,21 @@ from ._command import (
     build_command,
     rendering,
 )
-from ._completion import COMPLETION_PATH
+from ._command_table import (
+    AUDIT_LOG_PATH,
+    CHANGELOG_PATH,
+    CLEANUP_PATH,
+    COMPLETION_PATH,
+    DOCTOR_PATH,
+    GENERATE_SKILLS_PATH,
+    MCP_VALIDATE_PATH,
+    STATUS_PATH,
+    CommandTable,
+)
 from ._config import ConfigFile, ConfigScope, local_config, user_config
 from ._context import Ctx, LogSink, OutputSlot, Wire
 from ._declare import UNSUPPORTED_PLATFORM, Background, SideEffect, Subprocess, supports
 from ._deprecation import Deprecated
-from ._deps import CheckFn, Dependency, check_checks, check_dependencies
-from ._dispatch import DispatchRequest, parse_dispatch_line
 from ._effect import affects_summary, effect_problem, is_preview
 from ._env import KNOWN, SESSION, STATE_DIR, app_var
 from ._envelope import (
@@ -354,7 +349,6 @@ from ._timeout import (
     meta_timeout_ms,
 )
 from ._types import FlagType
-from ._update import UpdateCheck, available, check_allowed
 from ._values import (
     CommandPath,
     ExitCode,
@@ -376,8 +370,13 @@ from ._verbosity import (
 from ._walk import DEFAULT_MAX_DEPTH, Traversal, TraversalStopped
 
 if typing.TYPE_CHECKING:
+    from ._aio import AsyncEvents
+    from ._changelog import ChangelogEntry
+    from ._deps import CheckFn, Dependency
+    from ._dispatch import DispatchRequest
     from ._http import Http
     from ._mcp_serve import McpServe, Provided
+    from ._update import UpdateCheck
 
 type ExecFallback = Callable[[str, Mapping[str, object]], object]
 """``App(exec_fallback=)``: the old CLI's dispatcher, called with an exec line's ``_cmd``
@@ -637,7 +636,7 @@ class App:
         self.scalars = ScalarRegistry()
         self.args_adapters = ArgsAdapters()
         self._state: Mapping[str, object] = dict(state or {})
-        self._commands: dict[CommandPath, Command] = {}
+        self._commands = CommandTable()
         self._groups: dict[CommandPath, str] = {}
         self._renderers: dict[FormatName, Rendering] = {}
         self._media_types: dict[FormatName, MediaType] = {}
@@ -661,8 +660,13 @@ class App:
         self.companions = frozenset(companions)
         self._fixes_checked = False
         self._redirects: dict[CommandPath, Moved] = {}
-        self.dependencies = check_dependencies(dependencies, name)
-        self.checks = check_checks(checks, name)
+        self.dependencies: tuple[Dependency, ...] = ()
+        self.checks: tuple[CheckFn, ...] = ()
+        if dependencies != () or checks != ():
+            from ._deps import check_checks, check_dependencies  # only what declares some
+
+            self.dependencies = check_dependencies(dependencies, name)
+            self.checks = check_checks(checks, name)
         if update_check is not None and not callable(getattr(update_check, "latest", None)):
             raise RegistrationError(
                 f"App {name}: update_check has a latest(current, timeout) method returning "
@@ -691,9 +695,11 @@ class App:
         self.config_root_flag, self.config_root_env = _config_root(
             name, config_root_flag, config_root_env
         )
-        self.changelog = (
-            () if self.schema_changelog is None else load_changelog(self.schema_changelog, name)
-        )
+        self.changelog: tuple[ChangelogEntry, ...] = ()
+        if self.schema_changelog is not None:
+            from ._changelog import load_changelog  # only an app with a changelog reads one
+
+            self.changelog = load_changelog(self.schema_changelog, name)
         self._notifier_hooks: list[Callable[[MutableMapping[str, str]], None]] = []
         self._yielding: set[CommandPath] = set()
         """Built-ins an app command of the same name replaces (13-D1)"""
@@ -898,7 +904,9 @@ class App:
         """The ``--format`` values this app offers: the ``Format`` members in their order,
         then the names it registered, in the order it did. ``id`` is among them when some
         command declares an ``id_field``, and only such a command takes it (#216)"""
-        return self._formats(ids=any(c.id_field is not None for c in self._commands.values()))
+        return self._formats(
+            ids=any(c.id_field is not None for c in self._commands.declared().values())
+        )
 
     def _formats(self, *, ids: bool) -> tuple[FormatName, ...]:
         """The app's ``--format`` values, with ``id`` in its place among the members when
@@ -926,7 +934,7 @@ class App:
         """Every ``--format`` value some command takes: what a value is checked against
         before the command path is read"""
         names = dict.fromkeys(self.formats)
-        for command in self._commands.values():
+        for command in self._commands.declared().values():
             names.update(dict.fromkeys(self._command_formats(command)))
         return tuple(names)
 
@@ -1346,6 +1354,10 @@ class App:
             _check_probe_head(cmd_path, example, self.name)
 
         def register(fn: H) -> H:
+            # A built-in never takes the app's own types, whenever it is built
+            deferred = self._commands.building(cmd_path)
+            scalars = ScalarRegistry() if deferred else self.scalars
+            adapters = ArgsAdapters() if deferred else self.args_adapters
             # A type with no schema is a registration mistake of this command: name it
             try:
                 self._register(
@@ -1367,8 +1379,8 @@ class App:
                             renderers=overrides,
                             media_types=command_media,
                             frames=frozenset(frames),
-                            scalars=self.scalars,
-                            args_adapters=self.args_adapters,
+                            scalars=scalars,
+                            args_adapters=adapters,
                             streaming=streaming,
                             endless=endless,
                             safe_default=safe_default,
@@ -1472,8 +1484,11 @@ class App:
         return tuple(self._shadowed)
 
     def _register(self, command: Command) -> None:
-        _check_probes(command)
         path = command.path
+        if self._commands.building(path):  # a deferred built-in: its path is already taken
+            self._commands[path] = command
+            return
+        _check_probes(command)
         self._yield_to(path)
         taken = framework_collisions(command)
         if taken:
@@ -1526,7 +1541,7 @@ class App:
                     f"command; add {exhausted.value!r} to exit_codes"
                 )
         if command.refreshes_auth:
-            taken = [str(p) for p, c in self._commands.items() if c.refreshes_auth]
+            taken = [str(p) for p, c in self._commands.declared().items() if c.refreshes_auth]
             if taken:
                 raise RegistrationError(
                     f"{path}: refreshes_auth=True is already on {taken[0]}; one command renews "
@@ -1595,7 +1610,7 @@ class App:
         _ = self.settings
         if self.mcp is not None and self.mcp.exit_codes:
             self._declare_serve_exits(self.mcp.exit_codes)
-        for path, command in self._commands.items():
+        for path, command in self._commands.declared().items():
             old = command.deprecated
             if old is not None and old.replacement is not None:
                 if CommandPath(old.replacement) not in self._commands:
@@ -1627,7 +1642,7 @@ class App:
 
     def _names_config_root(self, path: str) -> bool:
         """Whether the command at ``path`` has the ``App(config_root_flag=)`` argument"""
-        command = next((c for p, c in self._commands.items() if p.value == path), None)
+        command = next((c for p, c in self._commands.declared().items() if p.value == path), None)
         return command is not None and self._config_root_field(command) is not None
 
     def _config_root_field(self, command: Command) -> FieldInfo | None:
@@ -1723,7 +1738,7 @@ class App:
         and the audit log would carry the credential unredacted"""
         secret: dict[str, str] = {}
         plain = plain_settings_env(self._settings_cls)
-        for c in (*self._commands.values(), command):
+        for c in (*self._commands.declared().values(), command):
             where = c.path.value
             secret |= {v: f"the token of {where}" for v in c.token_env_vars}
             for f in c.fields:
@@ -1763,43 +1778,23 @@ class App:
                 )
 
     def _register_builtins(self, enable_exec: bool) -> None:
-        @self.command(
-            MANIFEST_PATH.value,
-            description="Print the command manifest for agents",
-            danger_level="safe",
-            exit_codes=(),
-            ordered=True,  # positionals and enum values are in declaration order
-            examples=[
-                ("Print the manifest", f"{self.name} manifest"),
-                ("Refetch only when changed", f"{self.name} manifest --etag sha256:<etag>"),
-            ],
-        )
-        def manifest(args: ManifestArgs, ctx: Ctx) -> dict[str, object]:
-            built = self._manifest(resolve(self.audit_log, self.name, ctx.env).path)
-            if args.etag is not None and args.etag == built["etag"]:
-                raise NotModified
-            return built
-
-        @self.command(
-            VERSION_PATH.value,
-            description="Print the tool name and version",
-            danger_level="safe",
-            exit_codes=(),
-            # The bare version, so it equals an agent doc's cli-version (REQ-O-043)
-            renderers={Format.PLAIN: lambda data: f"{data['version']}\n"},
-        )
-        def version(args: NoArgs, ctx: Ctx) -> dict[str, str]:
-            return {"name": self.name, "version": self.version}
-
-        self._yielding.add(register_doctor(self))
-        self._yielding.add(register_cleanup(self))
-        self._yielding.add(register_status(self))
-        self._yielding.add(register_generate_skills(self))
-        self._yielding.add(register_mcp_validate(self))
-        self._yielding.add(register_completion(self))
+        """Enter the built-ins, those every app has by path only: each is built on first use"""
+        self._commands.defer(MANIFEST_PATH, self._register_manifest)
+        self._commands.defer(VERSION_PATH, self._register_version)
+        yielding = [
+            DOCTOR_PATH,
+            CLEANUP_PATH,
+            STATUS_PATH,
+            GENERATE_SKILLS_PATH,
+            MCP_VALIDATE_PATH,
+            COMPLETION_PATH,
+        ]
         if self.schema_changelog is not None:
-            self._yielding.add(register_changelog(self, self.changelog))
-        self._yielding.add(register_audit_log(self))
+            yielding.append(CHANGELOG_PATH)
+        yielding.append(AUDIT_LOG_PATH)
+        for path in yielding:
+            self._commands.defer(path, functools.partial(self._register_yielding, path))
+        self._yielding.update(yielding)
         if self.mcp is not None:
             from ._mcp_serve import register_mcp_serve
 
@@ -1826,16 +1821,53 @@ class App:
             self._register_jobs(self.jobs)
 
         if enable_exec:
+            self._commands.defer(EXEC_PATH, self._register_exec)
 
-            @self.command(
-                EXEC_PATH.value,
-                description="Dispatch JSONL DispatchRequest lines from stdin in-process",
-                danger_level="safe",
-                exit_codes=(),
-                examples=[("Run a plan", f"cat ops.jsonl | {self.name} exec --ignore-errors")],
-            )
-            def exec_(args: ExecArgs, ctx: Ctx) -> None:
-                raise RegistrationError("exec is dispatched by the framework, not called directly")
+    def _register_yielding(self, path: CommandPath) -> None:
+        from ._builtins import REGISTER  # only a run that reads one loads them
+
+        REGISTER[path](self)
+
+    def _register_manifest(self) -> None:
+        @self.command(
+            MANIFEST_PATH.value,
+            description="Print the command manifest for agents",
+            danger_level="safe",
+            exit_codes=(),
+            ordered=True,  # positionals and enum values are in declaration order
+            examples=[
+                ("Print the manifest", f"{self.name} manifest"),
+                ("Refetch only when changed", f"{self.name} manifest --etag sha256:<etag>"),
+            ],
+        )
+        def manifest(args: ManifestArgs, ctx: Ctx) -> dict[str, object]:
+            built = self._manifest(resolve(self.audit_log, self.name, ctx.env).path)
+            if args.etag is not None and args.etag == built["etag"]:
+                raise NotModified
+            return built
+
+    def _register_version(self) -> None:
+        @self.command(
+            VERSION_PATH.value,
+            description="Print the tool name and version",
+            danger_level="safe",
+            exit_codes=(),
+            # The bare version, so it equals an agent doc's cli-version (REQ-O-043)
+            renderers={Format.PLAIN: lambda data: f"{data['version']}\n"},
+        )
+        def version(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+            return {"name": self.name, "version": self.version}
+
+    def _register_exec(self) -> None:
+        @self.command(
+            EXEC_PATH.value,
+            description="Dispatch JSONL DispatchRequest lines from stdin in-process",
+            danger_level="safe",
+            exit_codes=(),
+            examples=[("Run a plan", f"cat ops.jsonl | {self.name} exec --ignore-errors")],
+        )
+        def exec_(args: ExecArgs, ctx: Ctx) -> None:
+            raise RegistrationError("exec is dispatched by the framework, not called directly")
 
     def _register_check_permissions(self, credentials: Credentials) -> None:
         @self.command(
@@ -2557,7 +2589,7 @@ class App:
     ) -> int:
         out = run.out
         # #35: a passthrough command's tokens after its path are the tool's, unread here
-        delegation = delegated_argv(argv, self._commands)
+        delegation = delegated_argv(argv, self._commands.declared())
         if delegation is not None:
             argv = delegation.argv
             if delegation.rest and run.argv is not None:
@@ -2855,6 +2887,8 @@ def _call_async(
     Cancelled by a signal or its timeout, the handler gets ``GRACE_SECONDS`` to finish its
     ``finally`` blocks before the run tears down and answers; one still running then is
     reported as a teardown failure (#355)."""
+    from ._aio import Loop, unfinished, within  # only an async handler needs a loop
+
     loop = Loop()
     teardown = ctx._teardown
     resolver = Resolver(command.resource_graph, args, ctx, provided, loop)
@@ -2890,6 +2924,8 @@ def _call_async_stream(
 ) -> AsyncEvents:
     """Acquire an async generator handler's resources on a loop of the run's own, then hand
     the stream its events, each awaited there; a signal stops the pending one (#347)"""
+    from ._aio import AsyncEvents, Loop, within
+
     loop = Loop()
     teardown = ctx._teardown
     if teardown is not None:
@@ -5014,9 +5050,11 @@ class _Run:
         """``meta.update_available`` from the cached answer, and one stderr line for a
         person, when the app has a checker and the run allows it (REQ-F-029)"""
         check = self.app.update_check
-        if check is None or not check_allowed(
-            self.app.name, self.env, interactive=self.interactive, flag=skip
-        ):
+        if check is None:
+            return
+        from ._update import available, check_allowed  # only an app with a checker
+
+        if not check_allowed(self.app.name, self.env, interactive=self.interactive, flag=skip):
             return
         state = state_dir(
             self.app.name, self.app.state_dir, self.env, self.settings.options.instance_id
@@ -6540,6 +6578,8 @@ class _Run:
 
         running: list[Pending] = []
         # One context for every next(): what the generator sets survives between events
+        from ._aio import AsyncEvents  # before a signal could need it
+
         stream_context = contextvars.copy_context()
 
         def latest(pending: Pending) -> None:
@@ -8298,6 +8338,8 @@ class _Run:
             meta: dict[str, object] = {"_line": line_no}
             try:
                 self.restore_settings()  # the previous line's project directory's (#303)
+                from ._dispatch import parse_dispatch_line
+
                 request = parse_dispatch_line(line, line_no)
             except ParseError as exc:
                 yield (

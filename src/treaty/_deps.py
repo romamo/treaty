@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import re
 import shlex
-import shutil
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -174,6 +173,8 @@ class Found:
 
 def find(argv: Sequence[str], pattern: str, ctx: Ctx) -> Found:
     """Run ``argv`` (never a shell) and read the version from its output"""
+    import shutil
+
     if shutil.which(argv[0], path=ctx.env.get("PATH")) is None:
         return Found(None, f"{argv[0]} is not on PATH")
     done = ctx.run(list(argv), check=False)
@@ -244,6 +245,8 @@ def tool_check(
 def on_path(tool: str, ctx: Ctx) -> Found:
     """``tool`` resolves on PATH, for a program needed at any version; never run, since
     it may have no ``--version``"""
+    import shutil
+
     if shutil.which(tool, path=ctx.env.get("PATH")) is None:
         return Found(None, f"{tool} is not on PATH")
     return Found(None)

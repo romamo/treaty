@@ -14,7 +14,7 @@ import shutil
 import stat
 import time
 from collections import deque
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -23,7 +23,17 @@ from ._atomic import write_atomic
 from ._auth import Expired
 from ._cache import cache_dir
 from ._changelog import ChangelogEntry, version_key
-from ._completion import COMPLETION_PATH, Shell, script, tree
+from ._command_table import (
+    AUDIT_LOG_PATH,
+    CHANGELOG_PATH,
+    CLEANUP_PATH,
+    COMPLETION_PATH,
+    DOCTOR_PATH,
+    GENERATE_SKILLS_PATH,
+    MCP_VALIDATE_PATH,
+    STATUS_PATH,
+)
+from ._completion import Shell, script, tree
 from ._config import local_config, user_config
 from ._context import Ctx
 from ._declare import SideEffect, SideEffectType
@@ -64,7 +74,6 @@ from ._values import CommandPath, ExitCodeName
 if TYPE_CHECKING:
     from ._app import App
 
-DOCTOR_PATH = CommandPath("doctor")
 DOCTOR_CHECKS_FAILED = "DOCTOR_CHECKS_FAILED"
 _ANY_VERSION = r"(\d+(?:\.\d+)+)"
 
@@ -74,7 +83,7 @@ class DoctorArgs:
     """``doctor`` takes nothing"""
 
 
-def register_doctor(app: App) -> CommandPath:
+def register_doctor(app: App) -> None:
     @app.command(
         DOCTOR_PATH.value,
         description="Check the tool's dependencies, the programs its commands run, its state "
@@ -129,8 +138,6 @@ def register_doctor(app: App) -> CommandPath:
             )
         return report
 
-    return DOCTOR_PATH
-
 
 def _app_check(check: CheckFn, ctx: Ctx) -> dict[str, object]:
     """One ``App(checks=)`` result; a failure without a fix would leave an agent stuck"""
@@ -178,7 +185,6 @@ def _writable(name: str, where: Path) -> Check:
     return Check(name, True)
 
 
-CLEANUP_PATH = CommandPath("cleanup")
 SCOPES: dict[str, frozenset[SideEffectType]] = {
     "all": frozenset({SideEffectType.TEMP, SideEffectType.CACHE, SideEffectType.LOG}),
     "temp": frozenset({SideEffectType.TEMP}),
@@ -231,7 +237,7 @@ class Cleaned:
     would_affect: Affects | None = None
 
 
-def register_cleanup(app: App) -> CommandPath:
+def register_cleanup(app: App) -> None:
     @app.command(
         CLEANUP_PATH.value,
         description="Remove the temp, cache, and log paths the tool's commands declare in "
@@ -271,8 +277,6 @@ def register_cleanup(app: App) -> CommandPath:
         freed = [Freed(p, found[p].value, sizes[p][0]) for p in paths if p not in failed]
         total = sum(f.bytes_freed for f in freed)
         return Cleaned("deleted" if freed else "noop", total, skipped, failed, freed)
-
-    return CLEANUP_PATH
 
 
 def _removed(target: Path) -> bool:
@@ -503,9 +507,6 @@ def _measure(path: Path) -> tuple[int, float] | None:
     return size, newest
 
 
-STATUS_PATH = CommandPath("status")
-
-
 @dataclass(frozen=True, slots=True)
 class StatusArgs:
     show_side_effects: bool = Flag(
@@ -520,7 +521,7 @@ class StatusArgs:
     )
 
 
-def register_status(app: App) -> CommandPath:
+def register_status(app: App) -> None:
     @app.command(
         STATUS_PATH.value,
         description="Show the tool's local state: side-effect paths with sizes, state files, "
@@ -547,8 +548,6 @@ def register_status(app: App) -> CommandPath:
                 if isinstance(scopes, Expired):
                     report["token_expires"] = scopes.iso
         return report
-
-    return STATUS_PATH
 
 
 def _side_effects(app: App, ctx: Ctx) -> list[dict[str, object]]:
@@ -600,9 +599,6 @@ def _state_files(app: App, ctx: Ctx) -> list[dict[str, object]]:
     return files
 
 
-CHANGELOG_PATH = CommandPath("changelog")
-
-
 @dataclass(frozen=True, slots=True)
 class ChangelogArgs:
     since: str | None = Flag(
@@ -618,7 +614,7 @@ class Changelog:
     """Newest first"""
 
 
-def register_changelog(app: App, entries: tuple[ChangelogEntry, ...]) -> CommandPath:
+def register_changelog(app: App) -> None:
     @app.command(
         CHANGELOG_PATH.value,
         description="The history of schema changes, newest first: each version's added, "
@@ -632,14 +628,9 @@ def register_changelog(app: App, entries: tuple[ChangelogEntry, ...]) -> Command
     )
     def changelog(args: ChangelogArgs, ctx: Ctx) -> Changelog:
         if args.since is None:
-            return Changelog(list(entries))
+            return Changelog(list(app.changelog))
         since = version_key(args.since)
-        return Changelog([e for e in entries if version_key(e.version) > since])
-
-    return CHANGELOG_PATH
-
-
-GENERATE_SKILLS_PATH = CommandPath("generate-skills")
+        return Changelog([e for e in app.changelog if version_key(e.version) > since])
 
 
 @dataclass(frozen=True, slots=True)
@@ -664,7 +655,7 @@ class Skills:
     skills: list[SkillFile] = Out(sort_key="path")
 
 
-def register_generate_skills(app: App) -> CommandPath:
+def register_generate_skills(app: App) -> None:
     @app.command(
         GENERATE_SKILLS_PATH.value,
         description="Write agent skill files from the command schemas: CONTEXT.md and one "
@@ -711,10 +702,7 @@ def register_generate_skills(app: App) -> CommandPath:
         effect = "noop" if not changed else "updated" if existed else "created"
         return Skills(effect, files)
 
-    return GENERATE_SKILLS_PATH
 
-
-MCP_VALIDATE_PATH = CommandPath("mcp-validate")
 SCHEMA_DRIFT_DETECTED = "SCHEMA_DRIFT_DETECTED"
 
 
@@ -785,7 +773,7 @@ class McpValidation:
     drift: Drift
 
 
-def register_mcp_validate(app: App) -> CommandPath:
+def register_mcp_validate(app: App) -> None:
     """``mcp-validate``; with ``--serve-args`` when ``McpServe(tools=)`` provides tools,
     ``McpServe(commands=)`` selects commands, or ``McpServe(bind=)`` fixes fields, which
     only the server's startup arguments decide (#240, #281, #285)"""
@@ -829,7 +817,6 @@ def register_mcp_validate(app: App) -> CommandPath:
             return _validate(app, args, ctx, [], None, NO_BINDINGS)
 
         declare(mcp_validate)
-    return MCP_VALIDATE_PATH
 
 
 def _served_tools(
@@ -949,7 +936,6 @@ def _read_tools(path: Path) -> dict[str, dict[str, object]]:
     return {t["name"]: t for t in tools}
 
 
-AUDIT_LOG_PATH = CommandPath("audit-log")
 AUDIT_LOG_DISABLED = "AUDIT_LOG_DISABLED"
 AUDIT_LINES_UNREADABLE = "AUDIT_LINES_UNREADABLE"
 
@@ -981,7 +967,7 @@ class AuditLogArgs:
             )
 
 
-def register_audit_log(app: App) -> CommandPath:
+def register_audit_log(app: App) -> None:
     """On every app, since the operator can turn the log on for any of them (REQ-O-030)"""
 
     @app.command(
@@ -1045,8 +1031,6 @@ def register_audit_log(app: App) -> CommandPath:
             )
         yield from kept
 
-    return AUDIT_LOG_PATH
-
 
 @dataclass(frozen=True, slots=True)
 class CompletionArgs:
@@ -1060,7 +1044,7 @@ class Completion:
     """Source it, or save it where the shell loads completions"""
 
 
-def register_completion(app: App) -> CommandPath:
+def register_completion(app: App) -> None:
     source = f"source <({app.name} completion bash --format plain)"
     saved = f"{app.name} completion zsh --format plain > ~/.zfunc/_{app.name}"
 
@@ -1082,4 +1066,15 @@ def register_completion(app: App) -> CommandPath:
         built = tree(app.manifest(), app._groups)
         return Completion(shell.value, script(app.name, app.version, built, shell))
 
-    return COMPLETION_PATH
+
+REGISTER: Mapping[CommandPath, Callable[[App], None]] = {
+    DOCTOR_PATH: register_doctor,
+    CLEANUP_PATH: register_cleanup,
+    STATUS_PATH: register_status,
+    GENERATE_SKILLS_PATH: register_generate_skills,
+    MCP_VALIDATE_PATH: register_mcp_validate,
+    COMPLETION_PATH: register_completion,
+    CHANGELOG_PATH: register_changelog,
+    AUDIT_LOG_PATH: register_audit_log,
+}
+"""What builds each built-in an app command of the same name replaces (13-D1)"""

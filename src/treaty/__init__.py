@@ -12,7 +12,6 @@ from ._command import DangerLevel, Example, FormatRenderer, RenderContext, Rende
 from ._context import Ctx
 from ._declare import Background, SideEffect, Subprocess
 from ._deprecation import Deprecated
-from ._deps import Check, Dependency, endpoint
 from ._effect import Affects
 from ._envelope import Envelope, ErrorDetail, Meta, NetworkContext, Redirect, WarningDetail
 from ._envnames import EnvName
@@ -44,29 +43,38 @@ from ._steps import Rollback, StepName
 from ._subprocess import Completed, Spawned
 from ._table import table
 from ._timeout import Timeout
-from ._update import UpdateCheck
 from ._values import CommandPath, ExitCode, ExitCodeName, SchemaVersion, Scope
 from ._walk import WalkEntry
 
 if TYPE_CHECKING:
+    from ._deps import Check, Dependency, endpoint
     from ._mcp_serve import McpServe, McpTool
+    from ._update import UpdateCheck
 
     __version__: str
 
-_LAZY_MCP = frozenset({"McpServe", "McpTool"})
+_LAZY = {
+    "Check": "_deps",
+    "Dependency": "_deps",
+    "endpoint": "_deps",
+    "McpServe": "_mcp_serve",
+    "McpTool": "_mcp_serve",
+    "UpdateCheck": "_update",
+}
+"""Each deferred export, and the module that defines it"""
 
 
 def __getattr__(name: str) -> object:
-    """``__version__``, ``McpServe``, and ``McpTool`` on first use (PEP 562), so ``import
+    """``__version__`` and the ``_LAZY`` exports on first use (PEP 562), so ``import
     treaty`` reads no package metadata and loads no MCP server (#360)"""
     if name == "__version__":
         from importlib.metadata import version
 
         found: object = version("treaty")
-    elif name in _LAZY_MCP:
-        from . import _mcp_serve
+    elif name in _LAZY:
+        from importlib import import_module
 
-        found = getattr(_mcp_serve, name)
+        found = getattr(import_module(f".{_LAZY[name]}", __name__), name)
     else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     globals()[name] = found
@@ -75,7 +83,7 @@ def __getattr__(name: str) -> object:
 
 def __dir__() -> list[str]:
     """The module's names with the deferred ones, before their first use too"""
-    return sorted({*globals(), "__version__", *_LAZY_MCP})
+    return sorted({*globals(), "__version__", *_LAZY})
 
 
 __all__ = [

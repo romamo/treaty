@@ -10,7 +10,6 @@ An app with setup that can fail (a directory, a keypair, a download) passes
 from __future__ import annotations
 
 import errno
-import socket
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
@@ -55,6 +54,8 @@ def required(app_name: str) -> CliExit:
 
 def failed(app_name: str, exc: OSError) -> CliExit:
     """A setup failure, by the class of fix it needs: permissions, disk, network, or io"""
+    import socket
+
     if isinstance(exc, PermissionError):
         reason = "permissions"
     elif isinstance(exc, (ConnectionError, TimeoutError, socket.gaierror)):

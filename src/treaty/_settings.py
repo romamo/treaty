@@ -23,7 +23,6 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,7 +33,6 @@ from ._env import CONFIG, CONTEXT, INSTANCE_ID, KNOWN, app_var
 from ._envnames import EnvName, check_env_names, read_env
 from ._errors import ParseError, RegistrationError, SchemaError, UserCodeError, user_code
 from ._flags import FLAG_META, apply_scalar, coerce_text
-from ._json5 import loads_forgiving
 from ._parse import check_json_base, check_object
 from ._paths import check_path
 from ._redact import REDACTED, replacer, secret_name
@@ -477,7 +475,12 @@ def _load(path: Path) -> dict[str, object]:
     except (OSError, UnicodeDecodeError) as exc:
         raise _invalid(path, None, f"cannot read it: {exc.__class__.__name__}") from None
     try:
-        data = json.loads(text) if path.suffix == ".json" else tomllib.loads(text)
+        if path.suffix == ".json":
+            data = json.loads(text)
+        else:
+            import tomllib
+
+            data = tomllib.loads(text)
     except (ValueError, RecursionError) as exc:
         # Decode errors, an integer past the digit limit, and nesting past the stack
         raise _invalid(
@@ -515,6 +518,8 @@ def _from_text(setting: Setting, raw: str, var: str) -> object:
             )
         if target.is_map:
             # A mapping is its JSON object text, as a flag's variable carries one (#299)
+            from ._json5 import loads_forgiving
+
             try:
                 decoded = loads_forgiving(raw)
             except ValueError:
