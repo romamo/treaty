@@ -1610,7 +1610,11 @@ class App:
         _ = self.settings
         if self.mcp is not None and self.mcp.exit_codes:
             self._declare_serve_exits(self.mcp.exit_codes)
-        for path, command in self._commands.declared().items():
+        # A built-in may have an argument of the config_root_flag name: only building it shows
+        commands = (
+            self._commands if self.config_root_flag is not None else self._commands.declared()
+        )
+        for path, command in commands.items():
             old = command.deprecated
             if old is not None and old.replacement is not None:
                 if CommandPath(old.replacement) not in self._commands:
