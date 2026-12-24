@@ -256,3 +256,89 @@ def line_fragments(spellings: Collection[str], shortest: int) -> set[str]:
         for line in spelling.splitlines()
         if len(line.strip()) >= shortest
     }
+
+
+# The text of a library's log record. ``crumb`` is Yahoo's request token, and the others
+# are whole words ``secret_field`` cannot split
+_TEXT_SECRET_WORDS = frozenset({"crumb", "csrf", "csrftoken", "jwt", "sessionid"})
+_WHOLE_LINE = frozenset({"authorization", "proxy-authorization", "cookie", "cookies", "set-cookie"})
+"""Names whose bare value has spaces in it, so it goes to the end of its line"""
+# Possessive, and begun only where a name begins, so a long run of letters is read once
+_NAMED = re.compile(
+    r"""(?<![\w-])(?P<name>[\w-]++)
+    (?:(?P<quote>\\*+['"])[ \t]*+(?:[:,]|=(?!=))|[ \t]*+(?::(?!//)|=(?!=)))[ \t]*+""",
+    re.VERBOSE,
+)
+_OPENING = re.compile(r"""[bB]?(\\*+)(['"])""")
+_BARE = re.compile(r"""[^\s&,;()\[\]{}<>"'\\]++""")
+_NO_VALUE = frozenset({"none", "null", "true", "false"})
+_LINE_END = re.compile(r"[\r\n]|\Z")
+_JAR = re.compile(r"(<Cookie [^=\s<>]*+=)[^\s<>]++")
+# Up to the authority's last ``@``, as urllib3 and ``urllib.parse`` split it
+_USERINFO = re.compile(r"(://[^/\s:@]*+:)[^/?#\s]+(?=@)")
+_BEARER = re.compile(r"\b(bearer[ \t]++)(?=[^\s\d]*+\d)[\w.~+/=-]{8,}+", re.IGNORECASE)
+
+
+def mask_credentials(text: str) -> str:
+    """``text`` with ``[REDACTED]`` for each value written under a credential's name, such
+    as ``crumb = '...'``, ``Cookie: ...``, ``"api_key": "..."``, or ``?token=...``, and for
+    a bearer token, a cookie jar's values, and a password in a URL (REQ-F-051). For a
+    library's log record: its secrets were never declared, so only the text tells them. A
+    value written without its name, as in ``got abc123``, is not found"""
+    parts: list[str] = []
+    done = 0
+    line_end = -1
+    for match in _NAMED.finditer(text):
+        if match.start() < done or not _text_secret(match["name"]):
+            continue
+        if match.end() > line_end:  # looked up once a line, not once a name
+            found = _LINE_END.search(text, match.end())
+            line_end = len(text) if found is None else found.start()
+        start, end = _value(text, match, line_end)
+        if start == end or text[start:end].lower() in _NO_VALUE:
+            continue
+        parts += (text[done:start], REDACTED)
+        done = end
+    parts.append(text[done:])
+    shown = "".join(parts)
+    for pattern in (_JAR, _USERINFO, _BEARER):
+        shown = pattern.sub(rf"\1{REDACTED}", shown)
+    return shown
+
+
+def _text_secret(name: str) -> bool:
+    words = _words(name)
+    return (
+        secret_field(name)
+        or name.lower() in _WHOLE_LINE
+        or (bool(words) and words[-1] in _TEXT_SECRET_WORDS)
+    )
+
+
+def _value(text: str, name: re.Match[str], line_end: int) -> tuple[int, int]:
+    """Where the value after ``name`` starts and ends, its quotes left out"""
+    at = name.end()
+    opening = _OPENING.match(text, at)
+    if opening is not None:
+        return opening.end(), _closing(text, opening, line_end)
+    if name["name"].lower() in _WHOLE_LINE:
+        return at, line_end
+    if text.startswith(REDACTED, at):
+        return at, at
+    bare = _BARE.match(text, at)
+    return at, at if bare is None else bare.end()
+
+
+def _closing(text: str, opening: re.Match[str], limit: int) -> int:
+    """The end of a quoted value: the next quote behind as many backslashes as the opening
+    one has, or ``limit``, the end of the line, when none closes it"""
+    depth = len(opening[1])
+    at = text.find(opening[2], opening.end(), limit)
+    while at != -1:
+        slashes = at
+        while slashes > opening.end() and text[slashes - 1] == "\\":
+            slashes -= 1
+        if at - slashes <= depth:
+            return slashes if depth else at
+        at = text.find(opening[2], at + 1, limit)
+    return limit
