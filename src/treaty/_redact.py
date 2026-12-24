@@ -274,7 +274,8 @@ _BARE = re.compile(r"""[^\s&,;()\[\]{}<>"'\\]++""")
 _NO_VALUE = frozenset({"none", "null", "true", "false"})
 _LINE_END = re.compile(r"[\r\n]|\Z")
 _JAR = re.compile(r"(<Cookie [^=\s<>]*+=)[^\s<>]++")
-_USERINFO = re.compile(r"(://[^/\s:@]*+:)[^/\s@]++(?=@)")
+# Up to the authority's last ``@``, as urllib3 and ``urllib.parse`` split it
+_USERINFO = re.compile(r"(://[^/\s:@]*+:)[^/?#\s]+(?=@)")
 _BEARER = re.compile(r"\b(bearer[ \t]++)(?=[^\s\d]*+\d)[\w.~+/=-]{8,}+", re.IGNORECASE)
 
 

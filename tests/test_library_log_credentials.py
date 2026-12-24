@@ -51,6 +51,10 @@ HIDDEN = {
         f"proxy http://me:{LEAK}@host:80",
         f"proxy http://me:{MASK}@host:80",
     ),
+    "a password with an @ in a URL": (
+        f"proxy http://me:p@{LEAK}@host?to=a@b",
+        f"proxy http://me:{MASK}@host?to=a@b",
+    ),
     "a bearer token": (f"sent Bearer {LEAK}", "sent Bearer [REDACTED]"),
 }
 
