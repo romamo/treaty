@@ -280,6 +280,7 @@ from ._redact import (
     REDACTED,
     line_fragments,
     mask_credentials,
+    masking,
     redacted,
     replacer,
     scrub,
@@ -3031,6 +3032,9 @@ class _StrayStdout(io.TextIOBase):
         self._redact = redact
         """Every attached run's secret values out of what reaches stderr: a handler on
         another thread may print here while its own run is in progress"""
+        self._mask = masking(redact)
+        """And what only its name in the text gives away (REQ-F-051), for a whole line; a
+        delegated tool's own output keeps it"""
         self._color = color
         """Colors (SGR) stay on stderr, as on a ``ctx.log`` line; every other escape goes"""
         self._bytes = 0
@@ -3128,7 +3132,7 @@ class _StrayStdout(io.TextIOBase):
         if not text:
             return
         started = self._line_at if self._lines.held else where
-        shown = self._lines.add(text, self._redact, color=self._color)
+        shown = self._lines.add(text, self._mask, color=self._color)
         ended = "\n" in text or "\r" in text
         self._line_at = (where if ended else started) if self._lines.held else ""
         self._pass_on(shown, started)
@@ -3164,7 +3168,7 @@ class _StrayStdout(io.TextIOBase):
             self._show(held, where)
             where = self._line_at or where
             self._line_at = ""
-            self._pass_on(self._lines.drain(self._redact), where)
+            self._pass_on(self._lines.drain(self._mask), where)
 
     def flush(self) -> None:
         if self._through is not None:
@@ -3208,11 +3212,51 @@ def _at(exc: SchemaError) -> str:
     return "" if path is None else f" at {path}:"
 
 
+_FRAME = re.compile(r'[\s|+]*File ".*", line \d+')
+"""A frame of a traceback, behind the bars of an exception group"""
+_RAISED = re.compile(r"[\s|+]*([\w.<>]+): ")
+"""What precedes an exception's message: its type"""
+
+
 def _traceback(exc: BaseException, redact: Callable[[str], str]) -> str:
     """For stderr: an exception's message may carry a value with terminal escapes. Redacted
     before ``visible`` writes them out, while a secret one splits is still found, and
-    again after (#277)"""
-    return redact(visible(redact("".join(traceback.format_exception(exc)))))
+    again after (#277). A message and a note are masked too, as ``_said`` has it; a frame
+    is not, for ``token = read()`` is a line of source and holds no value"""
+    names = _type_names(exc)
+
+    def shown(part: str) -> str:
+        part = redact(part)
+        if _FRAME.match(part):
+            return part
+        raised = _RAISED.match(part)
+        # A type such as ``InvalidToken`` is not the name of the message after it
+        at = raised.end() if raised is not None and raised[1].split(".")[-1] in names else 0
+        return part[:at] + mask_credentials(part[at:])
+
+    return redact(visible("".join(map(shown, traceback.format_exception(exc)))))
+
+
+def _type_names(exc: BaseException) -> set[str]:
+    """The type names of ``exc``, its causes, and a group's exceptions"""
+    seen: dict[int, BaseException] = {}
+    left: list[BaseException | None] = [exc]
+    while left:
+        one = left.pop()
+        if one is None or id(one) in seen:
+            continue
+        seen[id(one)] = one
+        left += [one.__cause__, one.__context__]
+        if isinstance(one, BaseExceptionGroup):
+            left += one.exceptions
+    return {type(one).__name__ for one in seen.values()}
+
+
+def _said(exc: BaseException, redact: Callable[[str], str]) -> str:
+    """The text of an exception no handler caught, redacted, and masked of what only its
+    name in the text gives away: a library that raised it never declared its secrets
+    (REQ-F-051)"""
+    return mask_credentials(redact(_text(exc)))
 
 
 def _closed_pipe(exc: OSError) -> bool:
@@ -3595,24 +3639,32 @@ class _LateStream:
         handler that prints on the same thread cannot deadlock"""
         _late_streams.add(self)
 
-    def _target(self, thread: threading.Thread) -> tuple[bool, TextIO | None]:
-        """Whether ``thread``'s text is redacted, and the stream it then goes to"""
+    def _target(
+        self, thread: threading.Thread
+    ) -> tuple[Callable[[str], str] | None, TextIO | None]:
+        """How ``thread``'s text is redacted, None when it is not, and the stream it then
+        goes to. A late print is a stray one on stderr, masked as such (REQ-F-051); what a
+        call writes is the host's output"""
         late, calls = _RECORDS.threads
         if thread in late:
             target = sys.stderr if self._stdout else self.inner
-            return True, target.inner if isinstance(target, _LateStream) else target
-        return thread in calls, self.inner
+            redact = _RECORDS.redact_late
+            return (
+                masking(redact) if self._stdout else redact,
+                target.inner if isinstance(target, _LateStream) else target,
+            )
+        return _RECORDS.redact_late if thread in calls else None, self.inner
 
     def write(self, text: str, /) -> int:
         thread = threading.current_thread()
-        redacted, target = self._target(thread)
-        if not redacted:
+        redact, target = self._target(thread)
+        if redact is None:
             return self.inner.write(text)
         with self._order:
             lines = self._lines.get(thread)
             if lines is None:
                 lines = self._lines[thread] = LineBuffer(clean=False)
-            shown = lines.add(text, _RECORDS.redact_late, color=False)
+            shown = lines.add(text, redact, color=False)
             if shown and target is not None:
                 target.write(shown)
         return len(text)
@@ -3623,10 +3675,10 @@ class _LateStream:
         with self._order:
             for thread in threads:
                 lines = self._lines.pop(thread, None)
-                redacted, target = self._target(thread)
-                if lines is None or not redacted:
+                redact, target = self._target(thread)
+                if lines is None or redact is None:
                     continue
-                shown = lines.drain(_RECORDS.redact_late)
+                shown = lines.drain(redact)
                 if shown and target is not None:
                     target.write(shown)
 
@@ -4527,7 +4579,7 @@ class _Run:
     def _reported_stray(self, envelope: Envelope) -> Envelope:
         """``envelope`` with a ``THIRD_PARTY_STDOUT`` warning holding what was printed to
         stdout since the last envelope, when anything was"""
-        redact = self._redact_everywhere
+        redact = masking(self._redact_everywhere)
         printed, written, cut = ("", 0, False) if self.stray is None else self.stray.take()
         # REQ-F-060: JSON printed by mistake is not reported, so it is never seen twice.
         # Each text redacted whole before the cap cuts it, which may split a secret (#274)
@@ -4563,7 +4615,8 @@ class _Run:
             error = ErrorDetail(
                 code="HANDLER_CRASHED",
                 message=self._redact_now(
-                    f"--tokenizer {name} raised {type(err.cause).__name__}: {err.cause}"
+                    f"--tokenizer {name} raised {type(err.cause).__name__}: "
+                    f"{_said(err.cause, self._redact_now)}"
                 ),
                 retryable=False,
                 context={"tokenizer": name, "exception": type(err.cause).__qualname__},
@@ -6148,7 +6201,9 @@ class _Run:
         code = exc.code if isinstance(exc, CliExit) else "ROLLBACK_FAILED"
         if not isinstance(code, str) or not _ERROR_CODE.fullmatch(code):
             code = "ROLLBACK_FAILED"
-        return {"code": code, "message": redact(_text(exc))}
+        # An Exit's message is the command's own; any other is a crash's
+        message = redact(_text(exc)) if isinstance(exc, CliExit) else _said(exc, redact)
+        return {"code": code, "message": message}
 
     def _run_handler(
         self,
@@ -6324,7 +6379,7 @@ class _Run:
         code = exc.code
         if code is None or isinstance(code, int):
             return code
-        self.err.write(f"{self._redact_now(_text(exc))}\n")
+        self.err.write(f"{_said(exc, self._redact_now)}\n")
         return 1
 
     def _batch_data(
@@ -7245,7 +7300,7 @@ class _Run:
             entry.code.value,
             error=ErrorDetail(
                 code="FALLBACK_FAILED",
-                message=redact(f"exec_fallback for {cmd} raised {name}: {_text(exc)}"),
+                message=redact(f"exec_fallback for {cmd} raised {name}: {_said(exc, redact)}"),
                 retryable=False,
                 context={"command": cmd, "exception": type(exc).__qualname__},
                 phase="execution",
@@ -7346,7 +7401,9 @@ class _Run:
             entry.code.value,
             error=ErrorDetail(
                 code="HANDLER_CRASHED",
-                message=redact(f"Command {command.path} raised {type(exc).__name__}: {_text(exc)}"),
+                message=redact(
+                    f"Command {command.path} raised {type(exc).__name__}: {_said(exc, redact)}"
+                ),
                 retryable=False,
                 context={"command": command.path.value, "exception": type(exc).__qualname__},
                 phase="execution",
