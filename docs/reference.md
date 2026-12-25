@@ -398,9 +398,10 @@ It keeps working, and every run writes
 stderr and a `DEPRECATED` warning to the envelope; `Flag(deprecated=Deprecated(...))` does
 the same with `DEPRECATED_FLAG` when the flag is passed. `--schema` lists `introduced_in`,
 `deprecated_in`, `replacement`, and `removed_in`. `treaty audit app:cli --baseline
-manifest.json` compares against the last release's `manifest` output and fails on a
-command, flag, or exit code that vanished without a redirect or a deprecating release,
-unless the major version went up.
+manifest.json --strict` compares against the last release's `manifest` output and exits 79
+(`AUDIT_FAILED`) on a command, flag, or exit code that vanished without a redirect or a
+deprecating release, unless the major version went up. Without `--strict` the finding is
+reported and the exit stays 0.
 
 ## Output formats
 
