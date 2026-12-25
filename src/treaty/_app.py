@@ -349,6 +349,7 @@ from ._timeout import (
     meta_timeout_ms,
 )
 from ._types import FlagType
+from ._unawaited import watched
 from ._values import (
     CommandPath,
     ExitCode,
@@ -2836,13 +2837,16 @@ def _invoke(
     generator instead (REQ-C-017)."""
     teardown, steps = ctx._teardown, ctx._steps
     args = command.handler_args(args)
-    if teardown is None:
-        return _call(app, command, args, ctx, provided)
-    teardown.begin()
     if command.streaming:
+        if teardown is not None:
+            teardown.begin()
         return _call(app, command, args, ctx, provided)
+    if teardown is None:
+        return watched(lambda: _call(app, command, args, ctx, provided), ctx)
+    teardown.begin()
     try:
-        result = _call(app, command, args, ctx, provided)
+        # A coroutine the handler called and never awaited is a warning (#507)
+        result = watched(lambda: _call(app, command, args, ctx, provided), ctx)
     except Cancelled, KeyboardInterrupt:
         raise  # the run is ending now: no rollback (REQ-O-011)
     except BaseException:  # noqa: BLE001 - re-raised once the completed steps are undone

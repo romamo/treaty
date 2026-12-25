@@ -1,0 +1,183 @@
+"""REQ-F-049, #507: a coroutine the handler called and never awaited is an
+``UNAWAITED_COROUTINE`` warning, for def and async def handlers alike"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import itertools
+import json
+import threading
+import warnings
+from collections.abc import Coroutine
+from typing import Any
+
+import pytest
+
+from treaty import App, Ctx, NoArgs
+
+
+async def deploy() -> None:
+    await asyncio.sleep(0)
+
+
+def run(app: App, argv: list[str]) -> tuple[int, dict[str, Any]]:
+    out = io.StringIO()
+    code = app.run(argv, stdout=out, stderr=io.StringIO(), env={}, isatty=False)
+    envelope: dict[str, Any] = json.loads(out.getvalue())
+    return code, envelope
+
+
+def unawaited(envelope: dict[str, Any]) -> list[list[str]]:
+    return [
+        w["context"]["coroutines"]
+        for w in envelope["warnings"]
+        if w["code"] == "UNAWAITED_COROUTINE"
+    ]
+
+
+def test_a_def_handler_that_forgets_an_await_answers_unawaited_coroutine() -> None:
+    app = App("aio", version="1.0.0")
+
+    @app.command("forgot", description="Forgot", danger_level="safe", exit_codes=())
+    def forgot(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        deploy()
+        return {}
+
+    before = warnings.showwarning
+    # Python's own RuntimeWarning is still written, as before
+    with pytest.warns(RuntimeWarning, match="coroutine 'deploy' was never awaited"):
+        code, envelope = run(app, ["forgot"])
+    assert code == 0 and envelope["ok"] is True
+    assert unawaited(envelope) == [["deploy"]]
+    assert warnings.showwarning is before
+
+
+def test_a_coroutine_kept_in_a_local_until_the_handler_returns_is_reported() -> None:
+    app = App("aio", version="1.0.0")
+
+    async def publish() -> None:
+        await asyncio.sleep(0)
+
+    @app.command("forgot", description="Forgot", danger_level="safe", exit_codes=())
+    def forgot(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        held = [publish()]
+        return {"held": len(held)}
+
+    code, envelope = run(app, ["forgot"])
+    assert code == 0 and envelope["data"] == {"held": 1}
+    assert unawaited(envelope) == [[publish.__qualname__]]
+
+
+def test_an_async_handler_that_forgets_an_await_answers_unawaited_coroutine() -> None:
+    app = App("aio", version="1.0.0")
+
+    @app.command("forgot", description="Forgot", danger_level="safe", exit_codes=())
+    async def forgot(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        deploy()
+        await asyncio.sleep(0)
+        return {}
+
+    code, envelope = run(app, ["forgot"])
+    assert code == 0 and envelope["ok"] is True
+    assert unawaited(envelope) == [["deploy"]]
+
+
+def test_a_forgotten_await_in_a_task_the_async_handler_awaited_is_reported() -> None:
+    app = App("aio", version="1.0.0")
+
+    async def notify() -> None:
+        await asyncio.sleep(0)
+
+    async def helper() -> None:
+        notify()
+        deploy()
+
+    @app.command("forgot", description="Forgot", danger_level="safe", exit_codes=())
+    async def forgot(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        await asyncio.create_task(helper())
+        return {}
+
+    code, envelope = run(app, ["forgot"])
+    assert code == 0
+    assert unawaited(envelope) == [sorted(["deploy", notify.__qualname__])]
+
+
+def test_a_handler_that_awaits_its_work_answers_no_new_warning() -> None:
+    app = App("aio", version="1.0.0")
+
+    @app.command("sync", description="Sync", danger_level="safe", exit_codes=())
+    def sync(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        return {}
+
+    @app.command("async", description="Async", danger_level="safe", exit_codes=())
+    async def async_(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        await deploy()
+        return {}
+
+    for argv in (["sync"], ["async"]):
+        code, envelope = run(app, argv)
+        assert code == 0 and envelope["warnings"] == []
+
+
+def test_app_call_reports_a_forgotten_await() -> None:
+    app = App("aio", version="1.0.0")
+
+    async def migrate() -> None:
+        await asyncio.sleep(0)
+
+    @app.command("forgot", description="Forgot", danger_level="safe", exit_codes=())
+    def forgot(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        migrate()
+        return {}
+
+    envelope = app.call("forgot", {}).to_json()
+    assert envelope["ok"] is True
+    assert unawaited(envelope) == [[migrate.__qualname__]]
+
+
+def test_concurrent_runs_keep_their_own_forgotten_awaits() -> None:
+    """Runs on threads overlap: each reports its own coroutines, never another's"""
+    app = App("aio", version="1.0.0")
+    barrier = threading.Barrier(2, timeout=10)
+    counter = itertools.count()
+
+    def fresh() -> Coroutine[Any, Any, None]:
+        async def task() -> None:
+            await asyncio.sleep(0)
+
+        # A name of its own each time, so Python's once-per-line filter never hides it
+        task.__qualname__ = f"task_{next(counter)}"
+        return task()
+
+    @app.command("forgot", description="Forgot", danger_level="safe", exit_codes=())
+    def forgot(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        barrier.wait()
+        fresh()
+        barrier.wait()
+        return {}
+
+    @app.command("clean", description="Clean", danger_level="safe", exit_codes=())
+    def clean(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        barrier.wait()
+        barrier.wait()
+        return {}
+
+    before = warnings.showwarning
+    results: dict[str, list[dict[str, Any]]] = {"forgot": [], "clean": []}
+
+    def calls(path: str) -> None:
+        for _ in range(20):
+            results[path].append(app.call(path, {}).to_json())
+
+    threads = [threading.Thread(target=calls, args=(path,)) for path in results]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(results["forgot"]) == len(results["clean"]) == 20
+    reported = [unawaited(e) for e in results["forgot"]]
+    assert all(len(r) == 1 for r in reported), reported
+    assert len({name for [names] in reported for name in names}) == 20
+    assert all(e["warnings"] == [] for e in results["clean"])
+    assert warnings.showwarning is before
