@@ -8,6 +8,8 @@ from typing import Any
 from conftest import spec_validator
 
 from treaty import App, Ctx, Deprecated, NoArgs
+from treaty._manifest import command_schema
+from treaty._values import CommandPath
 
 
 def lifecycle_app(*, person: bool = False) -> App:
@@ -79,3 +81,42 @@ def test_a_manifest_without_a_lifecycle_key_keeps_its_earlier_version() -> None:
     person = lifecycle_app(person=True)
     assert person.manifest()["schema_version"] == "3.22"
     assert subtree(person, "reports")["schema_version"] == "3.21"
+
+
+def test_the_schema_keeps_its_key_order_and_bytes() -> None:
+    """Only the manifest gains the lifecycle keys; a command's --schema keeps them after
+    min_schema_version, as before #462, so schema locks and baselines of it do not move"""
+    app = lifecycle_app()
+    path = CommandPath("jobs.old-sub")
+    entry = command_schema(
+        app.commands[path],
+        app.exits,
+        app.commands,
+        builtin=False,
+        offered=app.formats,
+        media_types=app._media_types,
+        max_stdin=app.max_stdin,
+        max_line=app.max_line,
+    )
+    assert list(entry) == [
+        "description",
+        "danger_level",
+        "required_scopes",
+        "option_placement",
+        "flags",
+        "exit_codes",
+        "output_schema",
+        "parameters",
+        "schema_version",
+        "min_schema_version",
+        "introduced_in",
+        "deprecated_in",
+        "replacement",
+        "security_flags",
+    ]
+    out = io.StringIO()
+    argv = ["jobs", "old-sub", "--schema", "--format", "json"]
+    assert app.run(argv, stdout=out, stderr=io.StringIO(), env={}) == 0
+    raw = out.getvalue()
+    written = raw[raw.index('"data":') : raw.index(',"error":')]
+    assert written == '"data":' + json.dumps(entry, sort_keys=True, separators=(",", ":"))
