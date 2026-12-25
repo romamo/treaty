@@ -683,12 +683,17 @@ def command_schema(
         max_stdin=max_stdin,
         max_line=max_line,
     )
+    # REQ-F-075: --schema keeps the lifecycle keys where it listed them before the manifest
+    # entry had them (#462), so a lock or baseline of its output does not move
+    for key in (*LIFECYCLE_KEYS, "replacement"):
+        entry.pop(key, None)
     entry["flags"] = entry["parameters"] = flag_entries(command)
     # REQ-O-014; not ManifestResponse keys
     entry["schema_version"] = command.schema_version.value
     entry["min_schema_version"] = command.min_schema_version.value
-    # REQ-F-075: the entry states introduced_in, deprecated_in, and replacement; --schema
-    # adds removed_in
+    # REQ-F-075: the manifest entry's keys, then removed_in, which only --schema lists
+    if command.introduced_in is not None:
+        entry["introduced_in"] = command.introduced_in.value
     if command.deprecated is not None:
         entry.update(command.deprecated.to_json())
     if command.danger_level is DangerLevel.DESTRUCTIVE:
