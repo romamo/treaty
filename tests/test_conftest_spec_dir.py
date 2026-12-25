@@ -9,10 +9,13 @@ import pytest
 from conftest import WINDOWS, find_spec_dir, spec_skip_reason
 
 GIT = ("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false")
+# Without the GIT_* variables git exports to a hook (GIT_DIR, GIT_INDEX_FILE...), which would
+# point the temp repositories' commands at the repository running the tests
+OUTER = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "TREATY_SPEC_DIR"}
 
 
 def git(*args: str) -> None:
-    subprocess.run([*GIT, *args], check=True, capture_output=True, encoding="utf-8")
+    subprocess.run([*GIT, *args], check=True, capture_output=True, encoding="utf-8", env=OUTER)
 
 
 def make_spec(path: Path) -> Path:
@@ -21,7 +24,7 @@ def make_spec(path: Path) -> Path:
 
 
 def plain_env(tmp_path: Path) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k != "TREATY_SPEC_DIR"}
+    env = dict(OUTER)
     env["GIT_CEILING_DIRECTORIES"] = str(tmp_path)
     return env
 
