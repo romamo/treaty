@@ -39,9 +39,27 @@ CHANGELOG = ROOT / "CHANGELOG.md"
 FRAGMENTS = ROOT / "changelog.d"
 
 
+class _Missing:
+    """``dataclasses.MISSING`` as a default, printed the same on every Python: 3.15 made it
+    a builtin sentinel that prints ``MISSING`` (#510)"""
+
+    def __repr__(self) -> str:
+        return "<dataclasses._MISSING_TYPE object>"
+
+
+_MISSING = _Missing()
+
+
 def _signature(obj: object) -> str:
+    signature = inspect.signature(obj)  # type: ignore[arg-type]
+    signature = signature.replace(
+        parameters=[
+            p.replace(default=_MISSING) if p.default is dataclasses.MISSING else p
+            for p in signature.parameters.values()
+        ]
+    )
     # Windows prints the address in upper case
-    return re.sub(r" at 0x[0-9a-fA-F]+", "", str(inspect.signature(obj)))  # type: ignore[arg-type]
+    return re.sub(r" at 0x[0-9a-fA-F]+", "", str(signature))
 
 
 def _export(name: str) -> dict[str, object]:
@@ -428,6 +446,14 @@ def inventory() -> dict[str, object]:
 
 def test_the_public_surface_matches_the_frozen_snapshot() -> None:
     assert inventory() == json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+
+
+def test_a_dataclasses_missing_default_prints_the_same_on_every_python() -> None:
+    def f(*, b: int = 0, a: object = dataclasses.MISSING) -> None:
+        return None
+
+    expected = "(*, b: int = 0, a: object = <dataclasses._MISSING_TYPE object>) -> None"
+    assert _signature(f) == expected
 
 
 def test_manifest_framework_version_is_treatys_version_not_the_apps() -> None:
