@@ -1,9 +1,11 @@
+import functools
 import io
 import json
 import os
+import subprocess
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -14,12 +16,61 @@ from referencing import Registry, Resource
 
 from treaty import Affects, App, Arg, Ctx, Exit, Flag
 
-SPEC_DIR = Path(
-    os.environ.get("TREATY_SPEC_DIR", Path(__file__).resolve().parents[2] / "cli-agent-ergonomics")
-)
-SCHEMAS = SPEC_DIR / "schemas"
-
 WINDOWS = sys.platform == "win32"
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC_CHECKOUT = "cli-agent-ergonomics"
+
+
+@dataclass(frozen=True, slots=True)
+class SpecLookup:
+    """Where the spec checkout was found, if anywhere, and every path looked at"""
+
+    found: Path | None
+    tried: tuple[Path, ...]
+
+
+def _main_worktree(start: Path, env: Mapping[str, str]) -> Path | None:
+    """The main checkout of the repository holding ``start``, which a linked worktree
+    shares through its common git dir; None outside a repository or without git"""
+    try:
+        common = subprocess.run(
+            ["git", "-C", str(start), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            check=True,
+            capture_output=True,
+            encoding="utf-8",
+            env=dict(env),
+        ).stdout.strip()
+    except FileNotFoundError, subprocess.CalledProcessError:
+        return None
+    return Path(common).parent
+
+
+def find_spec_dir(start: Path, env: Mapping[str, str]) -> SpecLookup:
+    """Find the spec checkout for the repository at ``start``: ``TREATY_SPEC_DIR`` when
+    set, else the sibling of the main checkout (#518), else the sibling of ``start``"""
+    if named := env.get("TREATY_SPEC_DIR"):
+        path = Path(named)
+        return SpecLookup(path if (path / "schemas").is_dir() else None, (path,))
+    tried: list[Path] = []
+    main = _main_worktree(start, env)
+    if main is not None:
+        tried.append(main.parent / SPEC_CHECKOUT)
+    sibling = start.parent / SPEC_CHECKOUT
+    if sibling not in tried:
+        tried.append(sibling)
+    found = next((path for path in tried if (path / "schemas").is_dir()), None)
+    return SpecLookup(found, tuple(tried))
+
+
+def spec_skip_reason(lookup: SpecLookup) -> str:
+    tried = ", ".join(str(path) for path in lookup.tried)
+    return f"spec schemas not found; tried {tried}; set TREATY_SPEC_DIR"
+
+
+@functools.cache
+def _spec_lookup() -> SpecLookup:
+    return find_spec_dir(ROOT, os.environ)
 
 
 class CountedLines(io.StringIO):
@@ -66,13 +117,15 @@ needs_sh_launcher = pytest.mark.skipif(
 
 
 def spec_validator(name: str) -> Draft7Validator:
-    if not SCHEMAS.is_dir():
-        pytest.skip(f"spec schemas not found at {SCHEMAS}; set TREATY_SPEC_DIR")
+    lookup = _spec_lookup()
+    if lookup.found is None:
+        pytest.skip(spec_skip_reason(lookup))
+    schemas = lookup.found / "schemas"
     registry: Registry = Registry()
-    for path in SCHEMAS.glob("*.json"):
+    for path in schemas.glob("*.json"):
         contents = json.loads(path.read_text())
         registry = registry.with_resource(path.name, Resource.from_contents(contents))
-    schema = json.loads((SCHEMAS / f"{name}.json").read_text())
+    schema = json.loads((schemas / f"{name}.json").read_text())
     return Draft7Validator(schema, registry=registry)
 
 
