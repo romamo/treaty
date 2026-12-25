@@ -1,4 +1,3 @@
-import functools
 import io
 import json
 import os
@@ -68,9 +67,9 @@ def spec_skip_reason(lookup: SpecLookup) -> str:
     return f"spec schemas not found; tried {tried}; set TREATY_SPEC_DIR"
 
 
-@functools.cache
-def _spec_lookup() -> SpecLookup:
-    return find_spec_dir(ROOT, os.environ)
+SPEC_LOOKUP = find_spec_dir(ROOT, os.environ)
+# The spec checkout the conformance kit tests run: the one found, else the first path tried
+SPEC_DIR = SPEC_LOOKUP.found or SPEC_LOOKUP.tried[0]
 
 
 class CountedLines(io.StringIO):
@@ -117,10 +116,9 @@ needs_sh_launcher = pytest.mark.skipif(
 
 
 def spec_validator(name: str) -> Draft7Validator:
-    lookup = _spec_lookup()
-    if lookup.found is None:
-        pytest.skip(spec_skip_reason(lookup))
-    schemas = lookup.found / "schemas"
+    if SPEC_LOOKUP.found is None:
+        pytest.skip(spec_skip_reason(SPEC_LOOKUP))
+    schemas = SPEC_LOOKUP.found / "schemas"
     registry: Registry = Registry()
     for path in schemas.glob("*.json"):
         contents = json.loads(path.read_text())
