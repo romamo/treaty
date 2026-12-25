@@ -4606,27 +4606,31 @@ class _Run:
         text format (REQ-C-031, #519). Its ``--output`` file gets the envelope in every
         mode. No byte cap: the envelope holds treaty's report, never the tool's
         output (#35)"""
-        envelope = self._reported_stray(envelope)
-        if settle:
-            envelope = self.settle(envelope)
+        unsettled = self._reported_stray(envelope)
+        envelope = self._escalated(unsettled) if settle else unsettled
         if self.serving_protocol and envelope.ok and not envelope.extra_meta.get("validation_only"):
             # REQ-C-032: a protocol command's clean shutdown writes no envelope; what it
             # would have warned is plain text on stderr (#415). --validate-only never
             # serves, so it answers with its envelope (REQ-O-009)
+            if settle:
+                envelope = self._journaled(envelope)
             self._shutdown_diagnostics(envelope)
             self.delivered = True
             return envelope.exit_code
         path = self.envelope_file
-        if path is not None:
-            try:
-                write_atomic(path, serialize(envelope) + "\n", new_mode=0o644)  # REQ-F-070
-            except OSError as exc:
-                warning = WarningDetail(
-                    "OUTPUT_UNWRITABLE",
-                    f"The envelope could not be written to --output: {exc.strerror or exc}",
-                    context={"output": str(path)},
-                )
-                envelope = dataclasses.replace(envelope, warnings=(*envelope.warnings, warning))
+        if path is not None and (unwritable := self._envelope_to_file(path, envelope)):
+            # Before --warnings-as-errors and the audit log settle it: REQ-O-025 covers
+            # this warning too (#529)
+            unsettled = dataclasses.replace(unsettled, warnings=(*unsettled.warnings, unwritable))
+            envelope = self._escalated(unsettled) if settle else unsettled
+            path = None
+        if settle:
+            written, envelope = envelope, self._journaled(envelope)
+            if path is not None and envelope is not written:
+                # The log's own warning: the file keeps the envelope as it is answered
+                if unwritable := self._envelope_to_file(path, envelope):
+                    warned = (*envelope.warnings, unwritable)
+                    envelope = self._escalated(dataclasses.replace(envelope, warnings=warned))
         if not envelope.ok:
             return self.failure_on_stderr(mode, envelope)
         if mode is not Format.JSON and not envelope.extra_meta.get("validation_only"):
@@ -4639,6 +4643,20 @@ class _Run:
         write_envelope(envelope, self.err.stream)
         self.delivered = True
         return envelope.exit_code
+
+    @staticmethod
+    def _envelope_to_file(path: Path, envelope: Envelope) -> WarningDetail | None:
+        """``envelope`` written to the ``--output`` file of a delegated run, or the
+        ``OUTPUT_UNWRITABLE`` warning when it could not be"""
+        try:
+            write_atomic(path, serialize(envelope) + "\n", new_mode=0o644)  # REQ-F-070
+        except OSError as exc:
+            return WarningDetail(
+                "OUTPUT_UNWRITABLE",
+                f"The envelope could not be written to --output: {exc.strerror or exc}",
+                context={"output": str(path)},
+            )
+        return None
 
     def failure_on_stderr(self, mode: Format, envelope: Envelope) -> int:
         """A failure or a signal of a run whose stdout a protocol or a delegated tool owns
@@ -4724,6 +4742,11 @@ class _Run:
     def settle(self, envelope: Envelope) -> Envelope:
         """The last step before an invocation's answer is written or returned:
         ``--warnings-as-errors`` (REQ-O-025), then its audit log entry (REQ-O-030)"""
+        return self._journaled(self._escalated(envelope))
+
+    def _escalated(self, envelope: Envelope) -> Envelope:
+        """``envelope`` failed by ``--warnings-as-errors`` when it succeeded with warnings
+        (REQ-O-025)"""
         if self.warnings_as_errors and envelope.ok and envelope.warnings:
             count = len(envelope.warnings)
             entry = self.app.exits.framework(FrameworkCode.GENERAL_ERROR)
@@ -4740,6 +4763,11 @@ class _Run:
                     fix_required="resolve the conditions in warnings, or drop --warnings-as-errors",
                 ),
             )
+        return envelope
+
+    def _journaled(self, envelope: Envelope) -> Envelope:
+        """``envelope`` after its audit log entry is appended (REQ-O-030), with an
+        ``AUDIT_LOG_UNAVAILABLE`` warning when the log could not be written"""
         journal = self.journal
         if journal is None or not self._logged():
             return envelope
