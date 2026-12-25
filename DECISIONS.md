@@ -35,6 +35,7 @@ entry that supersedes it, never by editing an old one.
 - Why: Serial landing re-runs PR CI on every rebase, and macOS was the long pole; the release bot's full matrix still gates every release
 - Applies to: .github/workflows/*, CI
 - Enforced by: .github/workflows/ci.yml
+- Superseded by: D-20
 
 ## D-5: Output unions must be tagged
 
@@ -163,3 +164,12 @@ entry that supersedes it, never by editing an old one.
 - Why: A running app has no earlier surface to compare with (plans/1.0 04-D3), so the right fix is the spec's criterion, not a startup check; CommandEntry has additionalProperties: false without the two keys, so listing them earlier would fail the spec's schema
 - Applies to: src/treaty/_audit.py, src/treaty/_manifest.py, treaty audit, --baseline, introduced_in, deprecated_in, REQ-F-075, manifest schema_version
 - Enforced by: review
+
+## D-20: A pre-release doesn't wait for macOS
+
+- Decided: 2026-12-25, in romamo/treaty#499
+- Rule: A pull request runs lint, tests, and the scaffold on Ubuntu only. macOS, Windows, and free-threaded 3.14t run on main, on the release commit and the tag of a stable release or a hotfix, and on a PR labelled full-ci, which a PR touching fd-1 interception, signals, file locking, paths, or Windows retries carries. The release commit and the tag of a pre-release (the rc lane) run the same without macOS
+- Why: From 2026-12-23 to 25 GitHub had no macOS runner for about half of the macOS jobs, which were cancelled after 15 minutes, so 1.2.0rc8 and 1.2.0rc9 waited hours on a queue. An rc is where a problem may still be found; main runs macOS on every push, and a stable release still can't ship without it
+- Applies to: .github/workflows/*, CI, the rc lane
+- Enforced by: .github/workflows/ci.yml, skip-macos
+- Supersedes: D-4

@@ -4,7 +4,8 @@ on:
   push:
     branches: [main]
   # A pull request runs on Ubuntu only, unless it carries the full-ci label; pushes to
-  # main and the release workflows that call this one run every OS
+  # main and the release workflows that call this one run every OS, save that a pre-release
+  # leaves macOS out (skip-macos)
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   workflow_call:
@@ -13,6 +14,10 @@ on:
         description: Git ref to check, e.g. refs/tags/v0.0.1
         type: string
         required: true
+      skip-macos:
+        description: Leave out the macOS jobs, for a pre-release (D-20)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -67,8 +72,8 @@ jobs:
     strategy:
       fail-fast: false
       # Every OS, plus free-threaded CPython (PEP 779, the GIL off); Ubuntu alone on a pull
-      # request without the full-ci label
-      matrix: ${{ fromJSON(github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && '{"os":["ubuntu-latest"],"python":["3.14"]}' || '{"os":["ubuntu-latest","macos-latest","windows-latest"],"python":["3.14"],"include":[{"os":"ubuntu-latest","python":"3.14t"}]}') }}
+      # request without the full-ci label; no macOS for a pre-release
+      matrix: ${{ fromJSON(github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && '{"os":["ubuntu-latest"],"python":["3.14"]}' || inputs.skip-macos && '{"os":["ubuntu-latest","windows-latest"],"python":["3.14"],"include":[{"os":"ubuntu-latest","python":"3.14t"}]}' || '{"os":["ubuntu-latest","macos-latest","windows-latest"],"python":["3.14"],"include":[{"os":"ubuntu-latest","python":"3.14t"}]}') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -103,7 +108,7 @@ jobs:
     # The documented path for a new project: init beside a spec checkout, then the kit
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && '{"os":["ubuntu-latest"]}' || '{"os":["ubuntu-latest","macos-latest","windows-latest"]}') }}
+      matrix: ${{ fromJSON(github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && '{"os":["ubuntu-latest"]}' || inputs.skip-macos && '{"os":["ubuntu-latest","windows-latest"]}' || '{"os":["ubuntu-latest","macos-latest","windows-latest"]}') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:

@@ -52,6 +52,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.prepare.outputs.sha }}
+      skip-macos: ${{ needs.prepare.outputs.lane == 'rc' }} # a stable release and a hotfix wait for it (D-20)
 
   land:
     needs: [prepare, ci]

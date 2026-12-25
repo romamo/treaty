@@ -23,6 +23,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       ref: refs/tags/${{ inputs.tag }}
+      skip-macos: ${{ contains(inputs.tag, 'rc') }} # as the release that pushed the tag (D-20)
 
   build:
     needs: ci
