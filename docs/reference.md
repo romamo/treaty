@@ -396,8 +396,9 @@ Before a command or flag goes, it is deprecated for at least a minor release:
 It keeps working, and every run writes
 `{"level":"warn","code":"DEPRECATED","message":"...","replacement":"tool new-sub"}` to
 stderr and a `DEPRECATED` warning to the envelope; `Flag(deprecated=Deprecated(...))` does
-the same with `DEPRECATED_FLAG` when the flag is passed. `--schema` lists `introduced_in`,
-`deprecated_in`, `replacement`, and `removed_in`. `treaty audit app:cli --baseline
+the same with `DEPRECATED_FLAG` when the flag is passed. The command's manifest entry
+lists `introduced_in`, and `deprecated_in` with its `replacement`, and a manifest with
+either is ManifestResponse `3.22`; `--schema` lists `removed_in` too. `treaty audit app:cli --baseline
 manifest.json --strict` compares against the last release's `manifest` output and exits 79
 (`AUDIT_FAILED`) on a command, flag, or exit code that vanished without a redirect or a
 deprecating release, unless the major version went up. Without `--strict` the finding is
@@ -1173,7 +1174,7 @@ def approve(args: ApproveArgs, ctx: Ctx) -> Approved:
 - `requires_person=True` implies `interactive=True` and `mcp=False`: an MCP server's
   stdin is its protocol, never a person's terminal. The manifest entry and `--schema` say
   `requires_person: true` (REQ-C-036), and a manifest listing such a command is
-  ManifestResponse `3.21`; the description still ends `(a person runs this at a
+  ManifestResponse `3.21` (`3.22` when an entry states a lifecycle key); the description still ends `(a person runs this at a
   terminal)` for a consumer of an earlier version, and `--help`, the skill file, and
   AGENTS.md say a person runs the command
 - `requires_person=True` with `resumable=True` is a `RegistrationError`: `--resume-from`

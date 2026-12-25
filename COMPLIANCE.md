@@ -21,10 +21,14 @@ as `SPEC_REF` (`019247f`, the merge of the spec's PR #21 after its 1.9.0 release
 CI then pinned `b0fc1f3`, the merge of the spec's PR #52: a boolean given as false is not
 present in REQ-C-026's rules, while `if_value: false` matches it. CI then pinned `16e86fb`,
 the spec's v1.13.0 release, whose kit checks a stream's lines (`stream_contract`) and its
-SIGINT ending (`stream_sigint`), and now pins `00c2c15`, the spec's v1.16.0 release
+SIGINT ending (`stream_sigint`), then `00c2c15`, the spec's v1.16.0 release
 (#431): it adds REQ-C-036 from treaty's `requires_person` (ManifestResponse 3.21), §79's
 bounded calls (REQ-F-080 to REQ-F-082, REQ-C-033 to REQ-C-035, ManifestResponse 3.20,
-exit `14`), and types `meta.timeout_ms` as an integer (ResponseEnvelope 2.4).
+exit `14`), and types `meta.timeout_ms` as an integer (ResponseEnvelope 2.4). CI now pins
+`74b90e1`, the spec's v1.22.0 release (#462), which makes REQ-F-075's criterion a check
+before release and gives `CommandEntry` its lifecycle keys (ManifestResponse 3.22); this
+assessment has not yet re-checked the releases between, such as v1.17.0's REQ-C-037 and
+v1.19.0's REQ-F-068 change, so the requirement count stays 167.
 1.0 claims Level 2; the Level 3 score below is published, not claimed (15-D3).
 
 Each requirement was checked against its acceptance criteria by reading the source and
@@ -41,13 +45,13 @@ Score weights: Done 1, Partial 0.5, Not started 0.
 |-------|------|------|---------|-------------|-------|
 | Level 1: agent-safe basics | 12 | 12 | 0 | 0 | **100%** |
 | Level 2: every P0 (includes Level 1) | 51 | 51 | 0 | 0 | **100%** |
-| Level 3: full spec | 167 | 159 | 3 | 5 | **96%** |
+| Level 3: full spec | 167 | 160 | 2 | 5 | **96%** |
 
 ## By tier
 
 | Scope | Size | Done | Partial | Not started | Score |
 |-------|------|------|---------|-------------|-------|
-| Framework-automatic (F) | 81 | 76 | 2 | 3 | **95%** |
+| Framework-automatic (F) | 81 | 77 | 1 | 3 | **96%** |
 | Command contract (C) | 36 | 33 | 1 | 2 | **93%** |
 | Opt-in (O) | 50 | 50 | 0 | 0 | **100%** |
 
@@ -134,7 +138,7 @@ open.
 | [REQ-F-072](../cli-agent-ergonomics/requirements/f-072-lf-line-ending-enforcement.md) | LF Line Ending Enforcement | P1 | 3 | Done | `App.main` opens stdout with `newline="\n"` and reconfigures stderr the same way; a subprocess test (run on Windows CI) finds no `\r` in results, help, errors, or logs |
 | [REQ-F-073](../cli-agent-ergonomics/requirements/f-073-env-var-namespace-prefix.md) | Environment Variable Namespace Prefix | P1 | 3 | Done | Every variable read is `<APP>_*` (`TREATY_*` gone, 02-D2); unprefixed only `CI`, `NO_COLOR`, `TERM`, `COLUMNS`, `HOME`, `XDG_*`, CI detection, `TOOL_TRACE_ID`, and the names a flag or setting declares with `env=`, each read after its `<APP>_<NAME>`; `--help` lists them under Environment; no plugins, so the `env-prefix` audit rule warns on handlers reading unprefixed names. The manifest gives every variable one home: a flag's `env_vars`, a command's `secret_env_vars` or `token_env_vars`, the root `env_vars` (each setting's names, the declared one after the prefixed one), or the root `secret_env_vars` for a secret setting (ManifestResponse 3.13) |
 | [REQ-F-074](../cli-agent-ergonomics/requirements/f-074-json-null-absent-empty-convention.md) | JSON Null/Absent/Empty Convention | P1 | 3 | Done | Output schemas list every dataclass key as `required` (nullable as `anyOf` null); `list`/`tuple`/`dict` `\| None` in an output type is a `RegistrationError`; `""` versus `null` is a documented convention, not checked |
-| [REQ-F-075](../cli-agent-ergonomics/requirements/f-075-subcommand-additive-stability.md) | Subcommand Additive Stability | P1 | 3 | Partial | `introduced_in=`, `deprecated=Deprecated(...)`, and `Flag(deprecated=)`: a deprecated run still works, writes the `DEPRECATED` line to stderr, and warns in the envelope; `App.redirect` keeps a removed path answering; `treaty audit --baseline` fails on a removal without either. Gaps (X6, 04-D2, 04-D3): `introduced_in` and `deprecated_in` are in `--schema`, not the manifest, whose `CommandEntry` forbids them; removals are caught by the audit, not at startup |
+| [REQ-F-075](../cli-agent-ergonomics/requirements/f-075-subcommand-additive-stability.md) | Subcommand Additive Stability | P1 | 3 | Done | `introduced_in=`, `deprecated=Deprecated(...)`, and `Flag(deprecated=)`: a deprecated run still works, writes the `DEPRECATED` line to stderr, and warns in the envelope; `App.redirect` keeps a removed path answering. The criterion is a check before release since v1.22.0, met by `treaty audit --baseline`, which fails on a removal without a deprecation release, a redirect, or a new major version (exit 79 with `--strict`, D-19). The manifest entry states `introduced_in`, and `deprecated_in` with its `replacement`, and a manifest with either is ManifestResponse 3.22 (#462); `--schema` adds `removed_in` |
 | [REQ-F-076](../cli-agent-ergonomics/requirements/f-076-first-run-init-isolation.md) | First-Run Init Isolation | P1 | 3 | Done | Treaty does no first-run work (config reads create nothing; the state dir is made by a keyed run with structured `STATE_*` errors); `App(init=)` adds an idempotent `init` built-in (`already_initialized`), `INIT_REQUIRED` (exit 4, `fix_command`) on other commands until it ran, `INIT_FAILED` with `context.reason` permissions, network, disk, or io; `init-isolated` audit rule |
 | [REQ-F-077](../cli-agent-ergonomics/requirements/f-077-telemetry-non-blocking.md) | Telemetry Non-Blocking | P2 | 3 | Done | No network code or telemetry |
 | [REQ-F-078](../cli-agent-ergonomics/requirements/f-078-retry-count-in-response-meta.md) | Retry Count in Response Meta | P2 | 3 | Done | `retry=Retry(...)` with `ctx.retry`, `--retries`, `--retry-delay`; `meta.retries` when above 0; exhaustion exits the declared code with `retryable: false` and `retries_exhausted`; the timeout bounds every attempt; audit rule `retry-declared` |
