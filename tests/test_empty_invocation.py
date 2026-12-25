@@ -49,3 +49,6 @@ def test_a_bare_call_off_a_terminal_writes_help_on_stderr_and_one_json_object_on
     assert "show" in err.getvalue() and "Show a note" in err.getvalue()
     assert "Show a note" not in out.getvalue()
     assert list(home.iterdir()) == []
+    # The same env does write the audit log on a real command, so the check above isn't vacuous
+    notes_app().run(["show"], stdout=io.StringIO(), stderr=io.StringIO(), env=env, isatty=False)
+    assert (home / "state" / "notes" / "audit.jsonl").is_file()
