@@ -111,6 +111,7 @@ entry that supersedes it, never by editing an old one.
 - Why: The manifest says stdout: "protocol" for mcp serve (D-12), and REQ-C-032 defines what such a command does on a clean and a signalled shutdown; this reverses the exit 0 on a signal from #313
 - Applies to: src/treaty/_mcp_serve.py, src/treaty/_app.py, mcp serve, signals, exit codes
 - Enforced by: review; subprocess tests for stdin close and each signal
+- Superseded by: D-18
 
 ## D-14: A person's confirmation has no flag
 
@@ -145,3 +146,20 @@ entry that supersedes it, never by editing an old one.
 - Why: An app whose API-side tool registry shares names with its CLI commands could not serve it through treaty (a private app); the guarantee that matters, that an excluded command's handler never runs, holds, while the name-level UNKNOWN_TOOL promise of #281/#283 is given up except for requires_person commands, the one kind no agent may run (D-16)
 - Applies to: src/treaty/_mcp_serve.py, McpServe, provided tools, mcp serve, MCP_TOOL_NAME_TAKEN, mcp
 - Enforced by: review; tests for an allowed and a refused provided tool name over stdio
+
+## D-18: --format alone picks how an error is written, whoever owns stdout
+
+- Decided: 2026-12-25, in romamo/treaty#461
+- Rule: A failure or a signal of a command whose stdout a protocol or a delegated tool owns (mcp serve, treaty-mcp, a passthrough command) is written in the resolved format like any other command's: the plain-text error under --format plain, the envelope on the last line of stderr in JSON mode; who owns stdout only picks the stream (stderr), never the form. The rest of D-13 stands: mcp serve exits 0 with nothing on a clean shutdown, SIGINT exits 130 and SIGTERM 143, and stdout and the exit codes don't change
+- Why: REQ-C-031 and REQ-C-032 ask for the envelope in JSON mode only, and one rule for every command is the right design whatever an older caller parsed; JSON mode, the default off a terminal, is unchanged, so only a caller that passes --format plain and parses stderr as JSON sees a change, which ships as a fix in a minor release
+- Applies to: src/treaty/_mcp_serve.py, src/treaty/_mcp.py, src/treaty/_app.py, mcp serve, treaty-mcp, passthrough, --format, signals, error envelope
+- Enforced by: review; tests of each failure and signal under --format plain and JSON
+- Supersedes: D-13
+
+## D-19: A removed command is caught before release, by treaty audit --baseline
+
+- Decided: 2026-12-25, in romamo/treaty#462
+- Rule: A command removed without a prior deprecation is caught before release by treaty audit --baseline (exit 79 with --strict), not at app startup, and treaty asks cli-agent-spec to make REQ-F-075's criterion a check before release; introduced_in and deprecated_in go on each CommandEntry of the manifest once the spec's schema allows them (romamo/treaty#468), and until then they reach --schema only
+- Why: A running app has no earlier surface to compare with (plans/1.0 04-D3), so the right fix is the spec's criterion, not a startup check; CommandEntry has additionalProperties: false without the two keys, so listing them earlier would fail the spec's schema
+- Applies to: src/treaty/_audit.py, src/treaty/_manifest.py, treaty audit, --baseline, introduced_in, deprecated_in, REQ-F-075, manifest schema_version
+- Enforced by: review
