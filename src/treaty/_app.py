@@ -4638,6 +4638,8 @@ class _Run:
             # just its warnings, as plain lines (#519). --validate-only ran no tool, so
             # its envelope is the whole answer
             self._shutdown_diagnostics(envelope)
+            if envelope.extra_meta.get("idempotency_hit") is True:
+                self._replay_note()
             self.delivered = True
             return envelope.exit_code
         write_envelope(envelope, self.err.stream)
@@ -4688,6 +4690,16 @@ class _Run:
                 message = self._redact_everywhere(warning.message)
                 line = terminal_text(f"warning: {warning.code}: {message}", color=color)
             self.err.write(line + "\n", Level.WARN)
+        self.err.stream.flush()
+
+    def _replay_note(self) -> None:
+        """A replayed passthrough success in a text format, which writes nothing else of
+        treaty's, says on stderr that no tool ran (#530). A note, not a warning: the
+        envelope's ``warnings`` stay as they are, so ``--warnings-as-errors`` keeps a
+        correct replay a success"""
+        line = "note: IDEMPOTENT_REPLAY: the tool did not run; answered from the stored result"
+        color = color_allowed(self.env, self.tty)
+        self.err.write(terminal_text(line, color=color) + "\n", Level.WARN)
         self.err.stream.flush()
 
     def _reported_stray(self, envelope: Envelope) -> Envelope:
