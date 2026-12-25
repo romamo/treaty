@@ -352,8 +352,11 @@ def ingest(args: NoArgs, ctx: Ctx) -> int:
     return beangulp_main(list(ctx.argv_rest))
 ```
 
-The tool owns stdout, so treaty writes the final envelope (exit code, duration, any
-exception) as the last line on stderr, whatever `--format` says, and to `--output PATH` as
+The tool owns stdout, so treaty answers on stderr: the final envelope (exit code,
+duration, any exception) as the last line in JSON mode, the default off a terminal. A
+failure or a signal (`DELEGATED_EXIT`, `TIMEOUT`, `CANCELLED`) follows `--format`, so
+`--format plain` prints the plain-text error any command prints instead (D-18); a success
+is the envelope line in every mode. `--output PATH` gets the envelope in every mode as
 well. Treaty's own flags go before the path: `tool --output env.json --timeout 600 ingest
 extract statement.csv`. The timeout, signals, session deduplication, and the audit log
 apply as to any other command; the log records `argv` as `[OMITTED]`, since treaty cannot
@@ -2183,7 +2186,12 @@ treaty-mcp deployctl:app
 
 It stops as an app's own `mcp serve` does (REQ-C-032): closing stdin (or the client
 closing stdout) exits `0` with no envelope on stderr, and `SIGINT` exits `130` and `SIGTERM`
-`143`, each with the `CANCELLED` envelope on the last line of stderr.
+`143`, each with the `CANCELLED` error on stderr. That error, and a failure before serving
+(bad usage exits `2`, an app that fails to load `2`, a closed stdin `4`), is written in one
+resolved format, as `mcp serve` writes its own (D-18): `treaty-mcp` has no `--format`, so
+`TREATY_FORMAT` names it, else JSON off a terminal, as when an MCP client starts it. JSON
+mode puts the envelope on the last line of stderr; `TREATY_FORMAT=plain` prints the
+plain-text error, such as `treaty-mcp: ARG_ERROR: ...`. Stdout carries only the protocol.
 
 One tool per command except `exec`, named with dots as underscores (`deploy_rollback`).
 A command registered `mcp=False` is never a tool, on any server: one a person must run,

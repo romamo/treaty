@@ -12,7 +12,8 @@ envelope with its dry-run preview, exactly as the CLI does.
 stderr. An app's own ``mcp serve`` (#239) runs inside its CLI run instead, where
 descriptor 1 and ``sys.stdout`` lead to stderr: ``serve_wire`` speaks the protocol on the
 copy of the original stdout the run holds, so a stray write never reaches the client.
-Both serve through ``serve_on``, so both end alike (REQ-C-032, #415, #418).
+Both serve through ``serve_on``, so both end alike (REQ-C-032, #415, #418), and both write
+a failure or a signal through ``_Run.failure_on_stderr``, in the resolved format (D-18).
 
 Only ``build_server``, ``serve``, ``serve_wire``, ``serve_on``, and ``main`` import the
 ``mcp`` package; everything else is plain data so it can be inspected and tested without
@@ -34,18 +35,21 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import IO, Any, TextIO, cast
 
+from . import __version__
 from ._app import App, _closed_pipe, _Run
 from ._context import Wire
-from ._envelope import Envelope, serialize, write_envelope
+from ._envelope import Envelope, ErrorDetail, serialize
 from ._errors import CliExit, ParseError
 from ._mcp_serve import (
     DEFAULT_INSTRUCTIONS,
     MCP_BIND_NEEDS_SERVE,
+    MCP_SDK_MISSING,
     NO_BINDINGS,
     STDIN_CLOSED,
     Bindings,
     Provided,
 )
+from ._mode import Format, resolve_mode
 from ._prompt import NoPromptStdin
 from ._signals import Cancelled, cancellation_handlers
 from ._subprocess import GRACE_SECONDS
@@ -234,18 +238,81 @@ def build_server(
     )
 
 
-def serve(app: App, target: str) -> int:
+TREATY_MCP = "treaty-mcp"
+USAGE = "usage: treaty-mcp module:app [--list-tools]"
+FORMAT_SCOPE = "treaty"
+"""Whose ``<APP>_FORMAT`` picks how ``treaty-mcp`` writes a failure: ``TREATY_FORMAT``"""
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class _Answering:
+    """How ``treaty-mcp`` writes a failure or a signal: on stderr in one resolved format,
+    through ``_Run.failure_on_stderr``, which writes ``mcp serve``'s too (D-18, #504)"""
+
+    run: _Run
+    mode: Format
+
+    def fail(
+        self,
+        exit_code: int,
+        code: str,
+        message: str,
+        *,
+        context: Mapping[str, object] | None = None,
+        suggestion: str | None = None,
+        fix_required: str | None = None,
+    ) -> int:
+        """A failure before serving, as ``code`` with ``exit_code``"""
+        envelope = self.run._envelope(
+            exit_code,
+            error=ErrorDetail(
+                code=code,
+                message=message,
+                retryable=False,
+                context=dict(context or {}),
+                suggestion=suggestion,
+                fix_required=fix_required,
+                phase="validation",
+            ),
+        )
+        return self.answer(envelope)
+
+    def answer(self, envelope: Envelope) -> int:
+        return self.run.failure_on_stderr(self.mode, envelope)
+
+
+def _treaty_mcp_run(env: Mapping[str, str]) -> _Run:
+    """The run ``treaty-mcp`` writes its failures and signals with: on stderr, its own
+    name opening a plain-text error line; whether stdout is a terminal decides the
+    default format, as for any command"""
+    stdout = sys.stdout
+    tty = stdout is not None and not stdout.closed and stdout.isatty()
+    return _Run(App(TREATY_MCP, version=__version__), io.StringIO(), sys.stderr, env, tty=tty)
+
+
+def _failure_format(run: _Run) -> Format:
+    """``treaty-mcp``'s format for failures and signals alike: ``TREATY_FORMAT``, else JSON
+    off a terminal or under CI and plain on one, as ``mcp serve`` resolves its own; it has
+    no ``--format`` flag. A ``TREATY_FORMAT`` it doesn't offer raises ``ParseError``, as an
+    app's bad ``<APP>_FORMAT`` does"""
+    selected = resolve_mode(None, run.env, run.tty, run.app.formats, FORMAT_SCOPE)
+    # Every JSON envelope is one compact line already, as for an app's jsonl
+    return Format.JSON if selected.mode is Format.JSONL else selected.mode
+
+
+def serve(app: App, target: str, answering: _Answering) -> int:
     """``treaty-mcp``: the server on the process's own streams, ended as ``mcp serve``'s
     is (REQ-C-032, #418): stdin's end, or the client closing stdout, exits 0 with no
-    envelope on stderr; SIGINT exits 130 and SIGTERM 143 with the CANCELLED envelope as the last
-    line of stderr"""
+    envelope on stderr; SIGINT exits 130 and SIGTERM 143 with the CANCELLED error on
+    stderr in ``answering``'s format, the envelope as the last line in JSON mode (D-18)"""
     out, stdin = sys.stdout, sys.stdin
     if stdin is None:
-        sys.stderr.write(
-            f"treaty-mcp: {STDIN_CLOSED}: stdin is closed, so no MCP client can send "
-            "requests; start treaty-mcp from an MCP client, with stdin and stdout piped\n"
+        return answering.fail(
+            4,
+            STDIN_CLOSED,
+            "stdin is closed, so no MCP client can send requests",
+            fix_required="start treaty-mcp from an MCP client, with stdin and stdout piped",
         )
-        return 4
     server = build_server(app)
     # serve_on holds the real streams now. For the rest of the process a print() goes to
     # stderr and an input() exits 4, instead of corrupting or stalling the protocol.
@@ -268,8 +335,7 @@ def serve(app: App, target: str) -> int:
                 started=started,
                 meta={"partial": True},
             )
-            write_envelope(envelope, sys.stderr)
-            return envelope.exit_code
+            return answering.answer(envelope)
     return 0
 
 
@@ -332,7 +398,7 @@ def serve_on(server: Any, wire: Wire) -> None:
     """``server`` on ``wire`` until stdin ends or the client closes stdout, a clean
     shutdown (REQ-C-032), or until a signal raises ``Cancelled`` here, on the run's
     thread: the server is stopped and the signal raised on, so ``mcp serve`` (#415) and
-    ``treaty-mcp`` (#418) exit 130 or 143 with the CANCELLED envelope on stderr. The
+    ``treaty-mcp`` (#418) exit 130 or 143 with the CANCELLED error on stderr. The
     server runs on a thread of its own, so the run's thread only waits, where a signal
     can interrupt it without tearing the event loop."""
     assert wire.stdin is not None, "a closed stdin is refused before serving"
@@ -545,37 +611,56 @@ def main(argv: list[str] | None = None) -> int:
     """``treaty-mcp module:app``: serve that app's commands as MCP tools over stdio;
     ``--list-tools`` prints them as JSON and exits, for ``mcp-validate`` (REQ-O-035). An
     app whose ``McpServe`` binds arguments is refused with exit 4, both ways: only its own
-    ``mcp serve`` has the startup arguments to bind (#285)"""
+    ``mcp serve`` has the startup arguments to bind (#285). A failure, and a signal, is
+    written on stderr in the format ``TREATY_FORMAT`` names, else JSON off a terminal
+    (D-18, #504)"""
     from ._cli import load_app
 
+    run = _treaty_mcp_run(os.environ)
+    try:
+        answering = _Answering(run, _failure_format(run))
+    except ParseError as exc:
+        return _Answering(run, Format.JSON).answer(run.arg_error(exc))
     args = sys.argv[1:] if argv is None else argv
     listing = args[1:] == ["--list-tools"]
     if not (len(args) == 1 or listing) or args[0].startswith("-"):
-        sys.stderr.write("usage: treaty-mcp module:app [--list-tools]\n")
-        return 2
+        return answering.answer(
+            run.arg_error(
+                ParseError(
+                    "expected one module:app, then --list-tools or nothing",
+                    suggestion=USAGE,
+                )
+            )
+        )
     try:
         app = load_app(args[0], Path.cwd())
     except CliExit as exc:
-        sys.stderr.write(f"treaty-mcp: {exc.code}: {exc.message}\n")
-        return 2
+        return answering.fail(
+            2, exc.code, exc.message, context=exc.context, suggestion=exc.suggestion
+        )
     if app.mcp is not None and app.mcp.bind is not None:
         # treaty-mcp has no startup arguments to bind from: serving would leave the bound
         # fields free for every call (#285)
-        sys.stderr.write(
-            f"treaty-mcp: {MCP_BIND_NEEDS_SERVE}: {app.name} binds arguments with "
-            f"McpServe(bind=), which only its own server applies; run {app.name} mcp serve "
-            "instead\n"
+        return answering.fail(
+            4,
+            MCP_BIND_NEEDS_SERVE,
+            f"app {app.name} binds arguments with McpServe(bind=), which only its own server "
+            "applies",
+            fix_required=f"run {app.name} mcp serve instead",
         )
-        return 4
     if listing:
         sys.stdout.write(json.dumps(tool_list(app), indent=2, sort_keys=True) + "\n")
         return 0
     try:
         import mcp  # noqa: F401 - probe for the optional dependency
     except ModuleNotFoundError:
-        sys.stderr.write("treaty-mcp: the mcp package is missing; install treaty[mcp]\n")
-        return 2
-    return serve(app, args[0])
+        return answering.fail(
+            2,
+            MCP_SDK_MISSING,
+            "the mcp package, which treaty-mcp needs, is not installed",
+            fix_required="install the mcp extra: treaty[mcp]",
+        )
+    return serve(app, args[0], answering)
 
 
 if __name__ == "__main__":
