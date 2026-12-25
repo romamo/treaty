@@ -299,6 +299,75 @@ def test_a_signal_stops_the_server_with_128_plus_n_and_the_envelope_last(
     assert "released proj" in server.stderr()
 
 
+def _answers_in(started: Server, form: str, code: str) -> None:
+    """Under ``--format plain`` the run's failure is the plain-text error on stderr, no
+    JSON line; in JSON mode it is the envelope on stderr's last line (#461, D-18)"""
+    assert started.lines == []  # stdout is the protocol's, in either mode
+    if form == "plain":
+        assert started.json_lines() == [], started.stderr()
+        assert f"servectl: {code}: " in started.stderr()
+    else:
+        envelope = started.envelope()
+        assert envelope["ok"] is False
+        assert envelope["error"]["code"] == code  # type: ignore[index]
+
+
+@pytest.mark.parametrize("form", ["plain", "json"])
+def test_a_failure_before_serving_answers_in_the_resolved_format(tmp_path: Path, form: str) -> None:
+    missing = tmp_path / "nowhere"
+    started = Server(
+        ["--project", str(missing), "--format", form], tmp_path, env={"SERVECTL_TOKEN": TOKEN}
+    )
+    assert started.close() == 80
+    _answers_in(started, form, "PROJECT_INVALID")
+    assert TOKEN not in started.stderr()
+
+
+@pytest.mark.parametrize("form", ["plain", "json"])
+def test_a_bad_startup_flag_answers_in_the_resolved_format(tmp_path: Path, form: str) -> None:
+    started = Server(["--no-such-flag", "--format", form], tmp_path)
+    assert started.close() == 2
+    _answers_in(started, form, "ARG_ERROR")
+
+
+@needs_posix_signals
+@pytest.mark.parametrize("form", ["plain", "json"])
+@pytest.mark.parametrize(("sig", "code"), [(signal.SIGTERM, 143), (signal.SIGINT, 130)])
+def test_a_signal_answers_in_the_resolved_format(
+    tmp_path: Path, project: Path, form: str, sig: signal.Signals, code: int
+) -> None:
+    started = Server(
+        ["--project", str(project), "--format", form], tmp_path, env={"SERVECTL_TOKEN": TOKEN}
+    )
+    try:
+        started.initialize()
+        started.request("tools/list")
+        started.proc.send_signal(sig)
+        assert started.wait() == code, started.stderr()
+    finally:
+        if started.proc.poll() is None:
+            started.proc.kill()
+            started.wait()
+    if form == "plain":
+        assert started.json_lines() == [], started.stderr()
+        assert "servectl: CANCELLED: " in started.stderr()
+        for line in started.lines:  # the protocol alone on stdout
+            assert json.loads(line)["jsonrpc"] == "2.0"
+    else:
+        envelope = started.envelope()
+        assert envelope["error"]["code"] == "CANCELLED"  # type: ignore[index]
+        assert envelope["meta"]["exit_code"] == code  # type: ignore[index]
+    assert "released proj" in started.stderr()
+
+
+def test_a_clean_shutdown_under_plain_writes_no_error(tmp_path: Path, project: Path) -> None:
+    started = Server(["--project", str(project), "--format", "plain"], tmp_path)
+    started.initialize()
+    assert started.close() == 0
+    assert started.json_lines() == [], started.stderr()
+    assert "servectl: " not in started.stderr()
+
+
 # In-process
 
 
