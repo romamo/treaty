@@ -440,6 +440,46 @@ def test_a_bad_global_flag_of_another_command_stays_on_stdout(argv: list[str]) -
     assert json.loads(ran.stdout)["error"]["code"] == "ARG_ERROR"
 
 
+@pytest.mark.parametrize(
+    ("form", "flags", "env"),
+    [
+        ("plain", ["--format", "plain"], {}),
+        ("plain", [], {"LEDGER_FORMAT": "plain"}),
+        ("json", ["--format", "json"], {}),
+        ("json", [], {}),  # the default off a terminal
+    ],
+)
+def test_a_success_writes_its_envelope_in_json_mode_only(
+    form: str, flags: list[str], env: dict[str, str]
+) -> None:
+    """REQ-C-031 asks for the envelope in JSON mode: under plain, a success writes nothing
+    of treaty's on stderr, as mcp serve's clean shutdown writes nothing (#519)"""
+    ran = run([*flags, "ingest", "extract", "s.csv"], env=env)
+    assert ran.code == 0 and ran.stdout == "entries of s.csv\n"
+    if form == "plain":
+        assert ran.stderr == ""
+    else:
+        assert ran.envelope["ok"] is True
+
+
+def test_a_success_under_plain_writes_its_warnings_as_lines(tmp_path: Path) -> None:
+    target = tmp_path / "missing" / "envelope.json"
+    ran = run(["--format", "plain", "--output", str(target), "ingest", "extract", "s.csv"])
+    assert ran.code == 0 and ran.stdout == "entries of s.csv\n"
+    [line] = ran.stderr.splitlines()
+    assert line.startswith("warning: OUTPUT_UNWRITABLE: The envelope could not be written")
+
+
+def test_the_output_file_keeps_a_success_envelope_under_plain(tmp_path: Path) -> None:
+    target = tmp_path / "envelope.json"
+    ran = run(["--format", "plain", "--output", str(target), "ingest", "extract", "s.csv"])
+    assert ran.code == 0 and ran.stdout == "entries of s.csv\n"
+    assert ran.stderr == ""
+    envelope = json.loads(target.read_text())
+    spec_validator("response-envelope").validate(envelope)
+    assert envelope["ok"] is True and envelope["data"] == {"exit_code": 0}
+
+
 # Exec, App.call, and MCP
 
 
