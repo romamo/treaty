@@ -115,7 +115,8 @@ todo manifest | jq -e '.data.commands.complete.aliases == ["done"]'
 `treaty audit --baseline` holds you to it. Its `additive` rule compares the app with the
 baseline manifest and reports, as an `error`, every command, flag, and exit code that is
 gone without a redirect or a release that deprecated it, unless the major version went up.
-Without the redirect line, 1.1.0 fails. To see it in your project, comment out the
+Without the redirect line, 1.1.0 has that error: `--strict` exits 79 on it, and without
+`--strict` it is reported and the exit stays 0. To see it in your project, comment out the
 `app.redirect` line and run `uv run treaty audit todo.cli:app --baseline todo-1.0.0.json`;
 the check below does the same to a copy:
 
