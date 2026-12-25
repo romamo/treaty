@@ -1192,8 +1192,9 @@ class App:
         tool's exit code, or raises ``SystemExit`` with it, as a parser does. Treaty's
         global options and the command's own flags (``--output``, ``--timeout``,
         ``--idempotency-key``, ``--validate-only``) go before the path. The tool owns
-        stdout: treaty writes the final envelope as one JSON line on stderr, and to
-        ``--output PATH`` too, with the tool's exit code as the process's; the timeout,
+        stdout: treaty writes the final envelope as one JSON line on stderr in JSON mode
+        (a failure or a signal as the plain-text error under ``--format plain``), and to
+        ``--output PATH`` in every mode, with the tool's exit code as the process's; the timeout,
         signals, idempotency, and the audit log apply as to any command.
         ``help_command=("help",)`` is the argv the tool gets instead of a lone ``--help``
         or ``-h`` after the path. Exec lines and ``App.call`` pass the tool's arguments as
@@ -4486,8 +4487,8 @@ class _Run:
         self.fallback: DispatchRequest | None = None
         """The exec line ``App(exec_fallback=)`` is answering"""
         self.delegating = False
-        """Argv named a passthrough command: its tool owns stdout, so the run's envelope
-        is a line on stderr (#35)"""
+        """Argv named a passthrough command: its tool owns stdout, so the run answers on
+        stderr (#35), a failure in the resolved format (D-18, #504)"""
         self.serving_protocol = False
         """Argv named a protocol command (``mcp serve``): a clean shutdown writes no
         envelope, only plain-text diagnostics on stderr (REQ-C-032, #415); a failure or a
@@ -4570,11 +4571,12 @@ class _Run:
         return envelope.exit_code
 
     def _write_delegated(self, mode: Format, envelope: Envelope, *, settle: bool) -> int:
-        """A passthrough command's envelope as one JSON line on stderr, whatever
-        ``--format`` says, since its tool owns stdout; also in its ``--output`` file. No
-        byte cap: the envelope holds treaty's report, never the tool's output (#35). A
-        protocol command's failure or signal is written in ``mode`` instead, on stderr
-        (D-18, #461)"""
+        """The answer of a run whose stdout a passthrough command's tool (#35) or a
+        protocol (``mcp serve``) owns, on stderr: a failure or a signal in ``mode``, the
+        envelope as the last line in JSON mode (D-18, #461, #504); a passthrough
+        command's success as one JSON line. Its ``--output`` file gets the envelope in
+        every mode. No byte cap: the envelope holds treaty's report, never the tool's
+        output (#35)"""
         envelope = self._reported_stray(envelope)
         if settle:
             envelope = self.settle(envelope)
@@ -4585,13 +4587,6 @@ class _Run:
             self._shutdown_diagnostics(envelope)
             self.delivered = True
             return envelope.exit_code
-        if self.serving_protocol and not envelope.ok and mode is not Format.JSON:
-            # D-18: the protocol owning stdout picks the stream, not the form: the error
-            # any other command prints in this format, on stderr. A failure carries no
-            # data, so nothing reaches the protocol's stdout
-            return self._emit_text(
-                mode, dataclasses.replace(envelope, data=None), None, settle=False
-            )
         path = self.envelope_file
         if path is not None:
             try:
@@ -4603,9 +4598,23 @@ class _Run:
                     context={"output": str(path)},
                 )
                 envelope = dataclasses.replace(envelope, warnings=(*envelope.warnings, warning))
+        if not envelope.ok:
+            return self.failure_on_stderr(mode, envelope)
         write_envelope(envelope, self.err.stream)
         self.delivered = True
         return envelope.exit_code
+
+    def failure_on_stderr(self, mode: Format, envelope: Envelope) -> int:
+        """A failure or a signal of a run whose stdout a protocol or a delegated tool owns
+        (a passthrough command, ``mcp serve``, ``treaty-mcp``): on stderr in ``mode``, the
+        envelope as the last line in JSON mode and the error any other command prints in
+        a text format. D-18: who owns stdout picks the stream, never the form. A failure
+        carries no data here, so nothing reaches that stdout"""
+        if mode is Format.JSON:
+            write_envelope(envelope, self.err.stream)
+            self.delivered = True
+            return envelope.exit_code
+        return self._emit_text(mode, dataclasses.replace(envelope, data=None), None, settle=False)
 
     def _shutdown_diagnostics(self, envelope: Envelope) -> None:
         """A protocol command's warnings at a clean shutdown, as plain text on stderr: a

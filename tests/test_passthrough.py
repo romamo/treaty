@@ -304,6 +304,99 @@ def test_a_signal_ends_the_run_with_an_envelope_on_stderr() -> None:
     assert envelope["error"]["code"] == "CANCELLED" and envelope["meta"]["exit_code"] == 143
 
 
+# --format picks how a failure is written; the tool owning stdout picks only stderr (D-18)
+
+
+def _json_lines(stderr: str) -> list[str]:
+    return [line for line in stderr.splitlines() if line.lstrip().startswith("{")]
+
+
+def _answers_in(form: str, stderr: str, code: str) -> None:
+    """Under plain, the plain-text error any command prints, no JSON line; in JSON mode,
+    the envelope on stderr's last line (#504)"""
+    if form == "plain":
+        assert _json_lines(stderr) == [], stderr
+        assert f"ledger: {code}: " in stderr
+    else:
+        envelope = json.loads(stderr.splitlines()[-1])
+        spec_validator("response-envelope").validate(envelope)
+        assert envelope["error"]["code"] == code
+
+
+@pytest.mark.parametrize(
+    ("form", "flags", "env"),
+    [
+        ("plain", ["--format", "plain"], {}),
+        ("plain", [], {"LEDGER_FORMAT": "plain"}),
+        ("json", ["--format", "json"], {}),
+        ("json", [], {}),  # the default off a terminal
+    ],
+)
+def test_a_tool_failure_is_written_in_the_resolved_format(
+    form: str, flags: list[str], env: dict[str, str]
+) -> None:
+    ran = run([*flags, "ingest", "fail", "3"], env=env)
+    assert ran.code == 3 and ran.stdout == ""
+    _answers_in(form, ran.stderr, "DELEGATED_EXIT")
+
+
+@pytest.mark.parametrize("form", ["plain", "json"])
+def test_a_timeout_is_written_in_the_resolved_format(form: str) -> None:
+    app = App("ledger", version="1.0.0")
+
+    @app.command(
+        "wait",
+        description="Wait",
+        danger_level="safe",
+        exit_codes=(),
+        passthrough=True,
+        timeout=0.2,
+    )
+    def wait(args: NoArgs, ctx: Ctx) -> None:
+        release.wait(10)
+
+    release = threading.Event()
+    try:
+        ran = run(["--format", form, "wait", "--anything"], app=app)
+    finally:
+        release.set()
+    assert ran.code == 10 and ran.stdout == ""
+    _answers_in(form, ran.stderr, "TIMEOUT")
+
+
+def test_the_output_file_keeps_the_envelope_under_plain(tmp_path: Path) -> None:
+    target = tmp_path / "envelope.json"
+    ran = run(["--format", "plain", "--output", str(target), "ingest", "fail", "3"])
+    assert ran.code == 3 and ran.stdout == ""
+    _answers_in("plain", ran.stderr, "DELEGATED_EXIT")
+    envelope = json.loads(target.read_text())
+    spec_validator("response-envelope").validate(envelope)
+    assert envelope["error"]["code"] == "DELEGATED_EXIT"
+    assert envelope["meta"]["exit_code"] == 3
+
+
+@needs_posix_signals
+@pytest.mark.parametrize("form", ["plain", "json"])
+@pytest.mark.parametrize(("sig", "code"), [(signal.SIGTERM, 143), (signal.SIGINT, 130)])
+def test_a_signal_is_written_in_the_resolved_format(
+    form: str, sig: signal.Signals, code: int
+) -> None:
+    proc = subprocess.Popen(
+        [sys.executable, str(LEDGER), "--format", form, "ingest", "sleep"],
+        env=BASE_ENV,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdout is not None
+    assert proc.stdout.readline() == "ready\n"
+    proc.send_signal(sig)
+    out, err = proc.communicate(timeout=30)
+    assert proc.returncode == code, err
+    assert out == ""  # the tool's stdout gets nothing of treaty's
+    _answers_in(form, err, "CANCELLED")
+
+
 # Exec, App.call, and MCP
 
 

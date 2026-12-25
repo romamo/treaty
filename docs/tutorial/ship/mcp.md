@@ -30,11 +30,13 @@ work as they do on the command line, so there is no second implementation to dri
 uv add "treaty[mcp]"
 ```
 
-**Check:** with no arguments, `treaty-mcp` prints its usage and exits 2
+**Check:** with no arguments, `treaty-mcp` exits 2 with an `ARG_ERROR` that names its
+usage, the envelope on the last line of stderr, as off a terminal
 
 <!-- check -->
 ```bash
-uv run treaty-mcp 2>&1 | grep -q '^usage: treaty-mcp module:app'
+uv run treaty-mcp 2>&1 | tail -n 1 | jq -e '.error.code == "ARG_ERROR"
+  and .meta.exit_code == 2 and (.error.suggestion | startswith("usage: treaty-mcp module:app"))'
 ```
 
 ## Step 2: Look at the tools you get
