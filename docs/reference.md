@@ -356,7 +356,7 @@ The tool owns stdout, so treaty answers on stderr: the final envelope (exit code
 duration, any exception) as the last line in JSON mode, the default off a terminal. A
 failure or a signal (`DELEGATED_EXIT`, `TIMEOUT`, `CANCELLED`) follows `--format`, so
 `--format plain` prints the plain-text error any command prints instead (D-18). A success
-writes the envelope line in JSON mode only: under `--format plain` treaty writes nothing
+writes the envelope line in JSON mode only: in any other format treaty writes nothing
 on stderr but a `warning: <CODE>: <message>` line for each warning the run carries, such
 as `OUTPUT_UNWRITABLE`. A bad global flag before the path (`--format yaml`,
 `--max-output x`) is refused on stderr too, exit `2`: as the envelope when `--format`

@@ -470,6 +470,14 @@ def test_a_success_under_plain_writes_its_warnings_as_lines(tmp_path: Path) -> N
     assert line.startswith("warning: OUTPUT_UNWRITABLE: The envelope could not be written")
 
 
+@pytest.mark.parametrize("form", ["plain", "tsv", "ndjson"])
+def test_validate_only_keeps_its_envelope_in_a_text_format(form: str) -> None:
+    """--validate-only runs no tool, so its envelope is the whole answer (#519)"""
+    ran = run(["--format", form, "--validate-only", "ingest", "extract", "s.csv"])
+    assert ran.code == 0 and ran.stdout == ""
+    assert ran.envelope["meta"]["validation_only"] is True
+
+
 def test_the_output_file_keeps_a_success_envelope_under_plain(tmp_path: Path) -> None:
     target = tmp_path / "envelope.json"
     ran = run(["--format", "plain", "--output", str(target), "ingest", "extract", "s.csv"])
