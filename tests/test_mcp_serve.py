@@ -459,6 +459,10 @@ def test_a_clean_shutdown_warning_line_has_no_terminal_escapes() -> None:
         ("json", [], {"SERVECTL_MAX_OUTPUT_BYTES": "x"}),
         ("plain", ["--format", "plain", "--max-output", "x"], {}),
         ("plain", ["--max-output", "x"], {"SERVECTL_FORMAT": "plain"}),
+        ("json", ["--bogus"], {}),  # an unknown flag before the path (#528)
+        ("plain", ["--format", "plain", "--bogus"], {}),
+        ("json", ["--project", "/tmp"], {}),  # mcp serve's own flag, misplaced
+        ("plain", ["--format", "plain", "--project", "/tmp"], {}),
     ],
 )
 def test_a_bad_global_flag_answers_on_stderr_not_the_protocols_stdout(
