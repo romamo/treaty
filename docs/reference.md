@@ -356,7 +356,9 @@ The tool owns stdout, so treaty answers on stderr: the final envelope (exit code
 duration, any exception) as the last line in JSON mode, the default off a terminal. A
 failure or a signal (`DELEGATED_EXIT`, `TIMEOUT`, `CANCELLED`) follows `--format`, so
 `--format plain` prints the plain-text error any command prints instead (D-18); a success
-is the envelope line in every mode. `--output PATH` gets the envelope in every mode as
+is the envelope line in every mode. A bad global flag before the path (`--format yaml`,
+`--max-output x`) is refused on stderr too, exit `2`: as the envelope when `--format`
+itself is bad, otherwise in the format it resolved. `--output PATH` gets the envelope in every mode as
 well. Treaty's own flags go before the path: `tool --output env.json --timeout 600 ingest
 extract statement.csv`. The timeout, signals, session deduplication, and the audit log
 apply as to any other command; the log records `argv` as `[OMITTED]`, since treaty cannot
@@ -2251,8 +2253,10 @@ redacted as anywhere. `setup(args, ctx, *resources)` runs once before serving an
 resources as a handler does; they are released when the server stops. Stdout and stdin
 carry the protocol from the first byte, so the command's failure goes to stderr in the
 resolved format, the envelope as the last line in JSON mode and the plain-text error under
-`--format plain`: a failure before serving (a bad flag exits `2`, `setup` raising
-`Exit.PROJECT_INVALID` exits its code) writes nothing to stdout. While serving, a stray
+`--format plain`: a failure before serving (a bad flag exits `2`, a bad global flag such
+as `--format yaml` or `--max-output x` included, `setup` raising `Exit.PROJECT_INVALID`
+exits its code) writes nothing to stdout. A bad `--format` resolves no format, so its
+error is the envelope as the last stderr line. While serving, a stray
 `print()` or a write to descriptor 1 goes to stderr, never into the protocol. Shutdown
 follows REQ-C-032: closing stdin (or the client closing stdout) stops the server with
 exit `0` and no envelope, only plain-text diagnostics on stderr, such as a

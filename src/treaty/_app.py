@@ -2166,6 +2166,16 @@ class App:
             return True
         return self._moved(words) is not None
 
+    def _stdout_owned(self, argv: list[str]) -> bool:
+        """Whether ``argv`` names a command whose stdout a protocol (``mcp serve``) or a
+        passthrough command's tool owns, read from its path words before the globals
+        are bound: a global option's value is skipped as ``split_globals`` takes it, so
+        it is never read as a command word (#511)"""
+        path = resolve_path(path_words(argv), self._commands).path
+        if path is None:
+            return False
+        return self._commands[path].passthrough or protocol_command(self, path)
+
     @property
     def builtins(self) -> frozenset[CommandPath]:
         """The commands treaty registered itself, such as ``manifest`` and ``init``"""
@@ -2601,11 +2611,14 @@ class App:
                 # The tool's tokens may hold its secrets, which treaty cannot tell
                 kept = run.argv[: len(run.argv) - len(delegation.rest)]
                 run.argv = (*kept, OMITTED)
+        # A global flag refused before the command resolves is still that command's
+        # failure: where a protocol or a delegated tool owns stdout, it goes to stderr,
+        # in the format once one resolved (D-18, #511)
+        owned = self._stdout_owned(argv)
+        resolved: Format | None = None
         try:
             bound = bind_values(strict_argv(argv, self._commands), self._commands)
             globals_, rest = split_globals(bound, short_verbose=not self._claims_v(bound))
-            run.err.verbosity = resolve_verbosity(globals_.verbosity, environ, run.tty)
-            run.warnings_as_errors = globals_.warnings_as_errors
             selected = self._selected_format(globals_.format, environ, run.tty, rest)
             requested = selected
             if selected.mode is Format.JSONL or globals_.token_count:
@@ -2613,11 +2626,15 @@ class App:
                 # whatever --format says (REQ-O-049)
                 selected = FormatName.of(Format.JSON)
             # A custom name runs as plain does; its renderer is looked up by the name (#179)
-            mode = selected.mode
+            mode = resolved = selected.mode
+            run.err.verbosity = resolve_verbosity(globals_.verbosity, environ, run.tty)
+            run.warnings_as_errors = globals_.warnings_as_errors
             run.cap = OutputCap.resolve(globals_.max_output, environ, self.max_output, self.name)
             run.budget = self._budget(globals_)
         except ParseError as exc:
-            return run.emit(Format.JSON, run.arg_error(exc))
+            run.delegating = owned
+            form = resolved if owned and resolved is not None else Format.JSON
+            return run.emit(form, run.arg_error(exc))
         run.mode, run.format_name = mode, requested
         run.attach_logging()
         trace(
@@ -2634,6 +2651,7 @@ class App:
                 run.cwd = run.chosen_cwd(globals_.cwd)  # before config is found from it
                 run.cwd_given = True
             except ParseError as exc:
+                run.delegating = owned
                 return run.emit(mode, run.arg_error(exc))
         # REQ-F-068: help, version, and the schema answer even over a bad TOOL_TRACE_ID or
         # an invalid config layer, which only what runs a command reports
@@ -2694,6 +2712,7 @@ class App:
             try:
                 pinned = command.pin(globals_.schema_version)
             except ParseError as exc:
+                run.delegating = owned
                 return run.emit(mode, run.arg_error(exc, meta=_mode_meta(command)))
         schema_flag = globals_.output_schema or globals_.schema
         if schema_flag and config_error is not None and _audit_setting(config_error):

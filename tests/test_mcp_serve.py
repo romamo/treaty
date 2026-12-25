@@ -450,6 +450,36 @@ def test_a_clean_shutdown_warning_line_has_no_terminal_escapes() -> None:
     assert "\x1b" not in err.getvalue() and "\x07" not in err.getvalue()
 
 
+@pytest.mark.parametrize(
+    ("form", "flags", "env"),
+    [
+        ("json", ["--format", "yaml"], {}),  # no format resolves: the envelope
+        ("json", [], {"SERVECTL_FORMAT": "yaml"}),
+        ("json", ["--max-output", "x"], {}),
+        ("json", [], {"SERVECTL_MAX_OUTPUT_BYTES": "x"}),
+        ("plain", ["--format", "plain", "--max-output", "x"], {}),
+        ("plain", ["--max-output", "x"], {"SERVECTL_FORMAT": "plain"}),
+    ],
+)
+def test_a_bad_global_flag_answers_on_stderr_not_the_protocols_stdout(
+    project: Path, form: str, flags: list[str], env: dict[str, str]
+) -> None:
+    """A global flag refused before the command resolves is still mcp serve's failure:
+    stdout stays the protocol's, the ARG_ERROR goes to stderr (#511, D-18)"""
+    import io
+
+    out, err = io.StringIO(), io.StringIO()
+    argv = [*flags, "mcp", "serve", "--project", str(project)]
+    code = _servectl().run(argv, stdin=io.StringIO(), stdout=out, stderr=err, env=env)
+    assert code == 2 and out.getvalue() == ""
+    if form == "plain":
+        assert not any(line.startswith("{") for line in err.getvalue().splitlines())
+        assert "servectl: ARG_ERROR: " in err.getvalue()
+    else:
+        envelope = json.loads(err.getvalue().strip().splitlines()[-1])
+        assert envelope["error"]["code"] == "ARG_ERROR"
+
+
 def test_exec_and_app_call_refuse_it_before_setup_runs(project: Path) -> None:
     envelope = _servectl().call("mcp.serve", {"project": str(project)})
     assert envelope.error is not None

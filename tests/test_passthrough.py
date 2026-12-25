@@ -397,6 +397,49 @@ def test_a_signal_is_written_in_the_resolved_format(
     _answers_in(form, err, "CANCELLED")
 
 
+@pytest.mark.parametrize(
+    ("form", "flags", "env"),
+    [
+        ("json", ["--format", "yaml"], {}),  # no format resolves: the envelope
+        ("json", [], {"LEDGER_FORMAT": "yaml"}),
+        ("json", ["--max-output", "x"], {}),
+        ("json", [], {"LEDGER_MAX_OUTPUT_BYTES": "x"}),
+        ("plain", ["--format", "plain", "--max-output", "x"], {}),
+        ("plain", ["--max-output", "x"], {"LEDGER_FORMAT": "plain"}),
+        ("plain", ["--format", "plain", "--verbose", "--quiet"], {}),
+        ("json", ["--format", "plain", "--format", "json"], {}),  # globals not yet bound
+        ("json", ["--format", "json", "--cwd", "/no/such/dir"], {}),
+    ],
+)
+def test_a_bad_global_flag_is_written_on_stderr(
+    form: str, flags: list[str], env: dict[str, str]
+) -> None:
+    """The tool owns stdout even when treaty refuses a global flag before the command
+    resolves: the ARG_ERROR goes to stderr, in the format when one resolved (#511)"""
+    ran = run([*flags, "ingest", "extract", "s.csv"], env=env)
+    assert ran.code == 2 and ran.stdout == ""
+    _answers_in(form, ran.stderr, "ARG_ERROR")
+
+
+def test_an_unserved_schema_version_is_written_on_stderr() -> None:
+    ran = run(["--format", "json", "--schema-version", "99", "ingest", "echo"])
+    assert ran.code == 2 and ran.stdout == ""
+    _answers_in("json", ran.stderr, "SCHEMA_VERSION_UNSUPPORTED")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--format", "yaml", "version"],
+        ["--max-output", "ingest", "version"],  # a flag's value is no command word
+    ],
+)
+def test_a_bad_global_flag_of_another_command_stays_on_stdout(argv: list[str]) -> None:
+    ran = run(argv)
+    assert ran.code == 2 and ran.stderr == ""
+    assert json.loads(ran.stdout)["error"]["code"] == "ARG_ERROR"
+
+
 # Exec, App.call, and MCP
 
 
