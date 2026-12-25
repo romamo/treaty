@@ -4490,7 +4490,8 @@ class _Run:
         is a line on stderr (#35)"""
         self.serving_protocol = False
         """Argv named a protocol command (``mcp serve``): a clean shutdown writes no
-        envelope, only plain-text diagnostics on stderr (REQ-C-032, #415)"""
+        envelope, only plain-text diagnostics on stderr (REQ-C-032, #415); a failure or a
+        signal is written on stderr in the resolved format (D-18, #461)"""
         self.envelope_file: Path | None = None
         """``--output`` of a passthrough command: where its envelope is written too"""
         self.wire: Wire | None = None
@@ -4568,10 +4569,12 @@ class _Run:
         self.delivered = True
         return envelope.exit_code
 
-    def _write_delegated(self, envelope: Envelope, *, settle: bool) -> int:
+    def _write_delegated(self, mode: Format, envelope: Envelope, *, settle: bool) -> int:
         """A passthrough command's envelope as one JSON line on stderr, whatever
         ``--format`` says, since its tool owns stdout; also in its ``--output`` file. No
-        byte cap: the envelope holds treaty's report, never the tool's output (#35)"""
+        byte cap: the envelope holds treaty's report, never the tool's output (#35). A
+        protocol command's failure or signal is written in ``mode`` instead, on stderr
+        (D-18, #461)"""
         envelope = self._reported_stray(envelope)
         if settle:
             envelope = self.settle(envelope)
@@ -4582,6 +4585,13 @@ class _Run:
             self._shutdown_diagnostics(envelope)
             self.delivered = True
             return envelope.exit_code
+        if self.serving_protocol and not envelope.ok and mode is not Format.JSON:
+            # D-18: the protocol owning stdout picks the stream, not the form: the error
+            # any other command prints in this format, on stderr. A failure carries no
+            # data, so nothing reaches the protocol's stdout
+            return self._emit_text(
+                mode, dataclasses.replace(envelope, data=None), None, settle=False
+            )
         path = self.envelope_file
         if path is not None:
             try:
@@ -7471,7 +7481,7 @@ class _Run:
         """Write the answer; ``settle=False`` for help and schemas, which run no command.
         ``layout`` is the plain table the command's output type declares"""
         if self.delegating:
-            return self._write_delegated(envelope, settle=settle)
+            return self._write_delegated(mode, envelope, settle=settle)
         if mode is Format.JSON:
             return self._write(envelope, settle=settle)
         if mode is Format.NDJSON and render is None:
