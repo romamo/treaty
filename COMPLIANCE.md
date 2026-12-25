@@ -1,6 +1,6 @@
 # CLI Agent Spec compliance
 
-Status of treaty against the 167 requirements of the
+Status of treaty against the 168 requirements of the
 [CLI Agent Spec](../cli-agent-ergonomics/requirements/index.md), assessed 2026-09-27 at
 commit `458bab5` (0.0.6), and updated by hand as the Level 2 plans land (01, output
 hygiene; 02, validation phase; 03, interactivity; 04, subprocess API; 05, declarations;
@@ -26,9 +26,10 @@ SIGINT ending (`stream_sigint`), then `00c2c15`, the spec's v1.16.0 release
 bounded calls (REQ-F-080 to REQ-F-082, REQ-C-033 to REQ-C-035, ManifestResponse 3.20,
 exit `14`), and types `meta.timeout_ms` as an integer (ResponseEnvelope 2.4). CI now pins
 `74b90e1`, the spec's v1.22.0 release (#462), which makes REQ-F-075's criterion a check
-before release and gives `CommandEntry` its lifecycle keys (ManifestResponse 3.22); this
-assessment has not yet re-checked the releases between, such as v1.17.0's REQ-C-037 and
-v1.19.0's REQ-F-068 change, so the requirement count stays 167.
+before release and gives `CommandEntry` its lifecycle keys (ManifestResponse 3.22). Between
+them, v1.17.0 added REQ-C-037 (item-wise commands take every item in one call) and v1.19.0
+routed REQ-F-068's empty-invocation help as REQ-F-048 routes `--help`; both are checked
+below against their criteria (#517).
 1.0 claims Level 2; the Level 3 score below is published, not claimed (15-D3).
 
 Each requirement was checked against its acceptance criteria by reading the source and
@@ -45,14 +46,14 @@ Score weights: Done 1, Partial 0.5, Not started 0.
 |-------|------|------|---------|-------------|-------|
 | Level 1: agent-safe basics | 12 | 12 | 0 | 0 | **100%** |
 | Level 2: every P0 (includes Level 1) | 51 | 51 | 0 | 0 | **100%** |
-| Level 3: full spec | 167 | 160 | 2 | 5 | **96%** |
+| Level 3: full spec | 168 | 160 | 3 | 5 | **96%** |
 
 ## By tier
 
 | Scope | Size | Done | Partial | Not started | Score |
 |-------|------|------|---------|-------------|-------|
 | Framework-automatic (F) | 81 | 77 | 1 | 3 | **96%** |
-| Command contract (C) | 36 | 33 | 1 | 2 | **93%** |
+| Command contract (C) | 37 | 33 | 2 | 2 | **92%** |
 | Opt-in (O) | 50 | 50 | 0 | 0 | **100%** |
 
 ## Open mandatory requirements
@@ -131,7 +132,7 @@ open.
 | [REQ-F-065](../cli-agent-ergonomics/requirements/f-065-pipeline-exit-code-propagation.md) | Pipeline Exit Code Propagation | P0 | 2 | Done | `ctx.pipeline` checks every stage; the first failing stage raises `SUBPROCESS_FAILED` with `stage`. The parent-shell `pipefail` warning is not applicable: a child cannot observe its parent shell's options. Deviation: a `stdin_records=` consumer reads an upstream failure from its envelopes (`UPSTREAM_FAILED`, `UPSTREAM_INCOMPLETE`), but bare `ndjson` lines carry no status, so there a failed producer shows only in its own exit code and `set -o pipefail` is the caller's (#32); awaits a cli-agent-spec decision ([cli-agent-spec#26](https://github.com/cli-agent-spec/cli-agent-spec/issues/26)) |
 | [REQ-F-066](../cli-agent-ergonomics/requirements/f-066-subprocess-locale-normalization.md) | Subprocess Locale Normalization | P1 | 3 | Done | Every `ctx.run` child gets `LANG=C`, `LC_MESSAGES=C`, and `LC_NUMERIC=C` (the requirement's `LC_MESSAGES`/`LANG` alternative) with `LC_CTYPE=C.UTF-8` where the platform has it, else `C`, and without `LC_ALL` or the user's other `LC_*` (Windows: `LC_ALL=C`, `LC_NUMERIC=C`), unless the command has `preserve_locale=True`; the parent's environment and locale are untouched; `preserve-locale` audit rule lists opted-out commands |
 | [REQ-F-067](../cli-agent-ergonomics/requirements/f-067-interspersed-option-parsing.md) | Interspersed Option Parsing | P1 | 3 | Done | Options anywhere after the path, globals anywhere, `--` ends option parsing, conflicting repeats exit 2; `option_placement="strict"` (REQ-C-027) is the declared exception |
-| [REQ-F-068](../cli-agent-ergonomics/requirements/f-068-help-and-version-flag-purity.md) | Help and Version Flag Purity | P0 | 2 | Done | Help, schema, and version resolve before parsing and resources |
+| [REQ-F-068](../cli-agent-ergonomics/requirements/f-068-help-and-version-flag-purity.md) | Help and Version Flag Purity | P0 | 2 | Done | Help, schema, and version resolve before parsing and resources. A bare call renders root help with exit 0: on a terminal on stdout, off one only on stderr, with stdout holding REQ-F-048's one JSON object (`ok`, `data`, `meta.help`, `meta.schema_ref`), and it writes no file or audit log entry (v1.19.0; `tests/test_empty_invocation.py`, `tests/test_run.py`) |
 | [REQ-F-069](../cli-agent-ergonomics/requirements/f-069-sigint-handler-installation.md) | SIGINT Handler Installation | P0 | 2 | Done | SIGINT exits 130; second signal exits immediately; a cancelled stream ends on the cancellation object, `data: {"partial": true}` and `error.context.signal` (#389), which the kit's `stream_sigint` checks |
 | [REQ-F-070](../cli-agent-ergonomics/requirements/f-070-atomic-write-via-rename.md) | Atomic Write via Rename | P1 | 3 | Done | `write_atomic` (temp file in the target's directory, fsync, rename, cleanup on failure) for idempotency records, config writes, and `--output` |
 | [REQ-F-071](../cli-agent-ergonomics/requirements/f-071-file-descriptor-leak-prevention.md) | File Descriptor Leak Prevention | P1 | 3 | Done | File descriptors are non-inheritable (PEP 446); `ctx.run` children inherit only stdin, stdout, and stderr (`close_fds` default) |
@@ -187,6 +188,7 @@ open.
 | [REQ-C-034](../cli-agent-ergonomics/requirements/c-034-long-running-commands-report-progress.md) | Long-Running Commands Report Progress | P1 | 3 | Partial | `ctx.progress(message, done=, total=)` writes a progress line and feeds the heartbeat's status; no `unit`, `done` is not checked to never decrease, and nothing watches its interval, as no job runtime reads it |
 | [REQ-C-035](../cli-agent-ergonomics/requirements/c-035-resumable-commands-checkpoint-at-safe-points.md) | Resumable Commands Checkpoint at Safe Points | P2 | 3 | Not started | No `ctx.checkpoint` or `ctx.restore`; `resumable=True` resumes by step name with `--resume-from` (REQ-O-010) |
 | [REQ-C-036](../cli-agent-ergonomics/requirements/c-036-person-only-commands-declare-requires-person.md) | Person-Only Commands Declare requires_person | P1 | 3 | Done | `requires_person=True` (#424) implies `interactive=True` and `mcp=False` and allows `ctx.attest`, which asks only when stdin and stdout are terminals and `--non-interactive` is absent; no flag answers it, `--yes` included; off a terminal exit 4 `PERSON_REQUIRED`, `retryable: false`, a suggestion naming no flag; a wrong answer exit 4 `ATTESTATION_MISMATCH`. The manifest entry says `requires_person: true` and a manifest listing one is ManifestResponse 3.21 (#431, D-16); the description keeps `(a person runs this at a terminal)`. With `resumable=True` or `passthrough=True` it is a `RegistrationError` (D-15) |
+| [REQ-C-037](../cli-agent-ergonomics/requirements/c-037-item-wise-commands-accept-every-item-in-one-call.md) | Item-Wise Commands Accept Every Item in One Call | P1 | 3 | Partial | A `tuple[X, ...]` positional is the last one, `variadic: true` in the manifest, and takes every item in one process; a handler returning `treaty.Batch[T]` answers `summary` and `results[]` in the order given for one item or many, exit `0`, or `3` `PARTIAL_FAILURE` with each failed entry's `error`; a malformed item exits `2` in phase 1 with nothing done, `error.context` naming its `value`; `stdin_records=` declares `stdin` (`records`) and reads one record per line from stdin or `--input-file` into the same `results[]` (`tests/test_item_wise.py`). Gap: that batch form reads records as the handler goes, so a malformed record exits `1` `RECORD_INVALID` after the items before it were acted on, not `2` before any (REQ-C-006) |
 
 ## Opt-in
 
