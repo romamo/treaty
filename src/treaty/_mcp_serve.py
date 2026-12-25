@@ -4,15 +4,16 @@
 Its startup arguments are an args dataclass like any command's: parsed, validated, listed
 in ``--schema``, and handed to ``setup``, which takes resources as a handler does and
 raises ``treaty.Exit`` to refuse. The command runs from argv only. Its stdout and stdin
-carry the protocol from the first byte, so a failure before serving answers with its
-envelope as a JSON line on stderr, as a passthrough command's does. While it serves,
+carry the protocol from the first byte, so a failure before serving answers on stderr in
+the resolved format: the envelope as the last line in JSON mode, the plain-text error
+under ``--format plain`` (D-18, #461). While it serves,
 ``sys.stdout`` and descriptor 1 still lead to stderr: a stray ``print()`` never reaches
 the protocol, which is written to a copy of the original stdout.
 
 How it ends follows REQ-C-032 (#415): stdin's end, or the client closing stdout, is a
 clean shutdown, exit 0 with no envelope, only plain-text diagnostics on stderr (what a
 stray ``print()`` wrote among them); SIGINT exits 130 and SIGTERM 143, each with the
-CANCELLED envelope on the last line of stderr.
+CANCELLED error on stderr in that same form.
 
 Its manifest entry says ``stdout: protocol`` and ``protocol: mcp-stdio`` (REQ-C-032,
 ManifestResponse 3.16), set as ``App`` registers it, and its description says so too.
@@ -88,7 +89,8 @@ DESCRIPTION = (
     "Serve the app's commands as MCP tools over stdio until stdin ends, then exit 0 with "
     "no envelope; SIGINT exits 130 and SIGTERM 143. Stdout carries the MCP protocol "
     "(JSON-RPC lines), never an envelope: a failure before serving, and a signal, answer "
-    "with the envelope as the last line of stderr. --list-tools prints the tool list as "
+    "on stderr, with the envelope as its last line in JSON mode. --list-tools prints the "
+    "tool list as "
     "JSON instead"
 )
 """States the command's stdout is the protocol's, as its ``stdout`` and ``protocol`` manifest
