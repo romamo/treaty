@@ -35,6 +35,7 @@ entry that supersedes it, never by editing an old one.
 - Why: Serial landing re-runs PR CI on every rebase, and macOS was the long pole; the release bot's full matrix still gates every release
 - Applies to: .github/workflows/*, CI
 - Enforced by: .github/workflows/ci.yml
+- Superseded by: D-22
 
 ## D-5: Output unions must be tagged
 
@@ -179,3 +180,12 @@ entry that supersedes it, never by editing an old one.
 - Why: Python reports a forgotten await only through that warning as the coroutine is freed, and without context-aware warnings (the default 3.14 build) the documented hook is the only way to see it without swapping the process-wide filters; the cost, accepted on #525, is the detection gaps listed in docs/reference.md and Python's tracemalloc hint lines missing on stderr during a run
 - Applies to: src/treaty/_unawaited.py, src/treaty/_app.py, warnings.showwarning, UNAWAITED_COROUTINE, REQ-F-049, monkeypatching
 - Enforced by: review; tests/test_unawaited_coroutine.py
+
+## D-22: A pre-release doesn't wait for macOS
+
+- Decided: 2026-12-25, in romamo/treaty#499
+- Rule: A pull request runs lint, tests, and the scaffold on Ubuntu only. macOS, Windows, and free-threaded 3.14t run on main, on the release commit and the tag of a stable release or a hotfix, and on a PR labelled full-ci, which a PR touching fd-1 interception, signals, file locking, paths, or Windows retries carries. The release commit and the tag of a pre-release (the rc lane) run the same without macOS
+- Why: From 2026-12-23 to 25 GitHub had no macOS runner for about half of the macOS jobs, which were cancelled after 15 minutes, so 1.2.0rc8 and 1.2.0rc9 waited hours on a queue. An rc is where a problem may still be found; main runs macOS on every push, and a stable release still can't ship without it
+- Applies to: .github/workflows/*, CI, the rc lane
+- Enforced by: .github/workflows/ci.yml, skip-macos
+- Supersedes: D-4
