@@ -355,11 +355,13 @@ def ingest(args: NoArgs, ctx: Ctx) -> int:
 The tool owns stdout, so treaty answers on stderr: the final envelope (exit code,
 duration, any exception) as the last line in JSON mode, the default off a terminal. A
 failure or a signal (`DELEGATED_EXIT`, `TIMEOUT`, `CANCELLED`) follows `--format`, so
-`--format plain` prints the plain-text error any command prints instead (D-18); a success
-is the envelope line in every mode. A bad global flag before the path (`--format yaml`,
+`--format plain` prints the plain-text error any command prints instead (D-18). A success
+writes the envelope line in JSON mode only: in any other format treaty writes nothing
+on stderr but a `warning: <CODE>: <message>` line for each warning the run carries, such
+as `OUTPUT_UNWRITABLE`. A bad global flag before the path (`--format yaml`,
 `--max-output x`) is refused on stderr too, exit `2`: as the envelope when `--format`
-itself is bad, otherwise in the format it resolved. `--output PATH` gets the envelope in every mode as
-well. Treaty's own flags go before the path: `tool --output env.json --timeout 600 ingest
+itself is bad, otherwise in the format it resolved. `--output PATH` gets the envelope in
+every mode. Treaty's own flags go before the path: `tool --output env.json --timeout 600 ingest
 extract statement.csv`. The timeout, signals, session deduplication, and the audit log
 apply as to any other command; the log records `argv` as `[OMITTED]`, since treaty cannot
 tell a secret in it. `help_command=("help",)` hands the tool that argv in place of a lone
