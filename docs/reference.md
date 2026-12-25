@@ -359,7 +359,8 @@ failure or a signal (`DELEGATED_EXIT`, `TIMEOUT`, `CANCELLED`) follows `--format
 writes the envelope line in JSON mode only: in any other format treaty writes nothing
 on stderr but a `warning: <CODE>: <message>` line for each warning the run carries, such
 as `OUTPUT_UNWRITABLE`. A bad global flag before the path (`--format yaml`,
-`--max-output x`) is refused on stderr too, exit `2`: as the envelope when `--format`
+`--max-output x`), or an unknown or misplaced one (`--bogus`, `--timeout 5`), is refused
+on stderr too, exit `2`: as the envelope when `--format`
 itself is bad, otherwise in the format it resolved. `--output PATH` gets the envelope in
 every mode. Treaty's own flags go before the path: `tool --output env.json --timeout 600 ingest
 extract statement.csv`. The timeout, signals, session deduplication, and the audit log
