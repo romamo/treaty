@@ -163,3 +163,11 @@ entry that supersedes it, never by editing an old one.
 - Why: A running app has no earlier surface to compare with (plans/1.0 04-D3), so the right fix is the spec's criterion, not a startup check; CommandEntry has additionalProperties: false without the two keys, so listing them earlier would fail the spec's schema
 - Applies to: src/treaty/_audit.py, src/treaty/_manifest.py, treaty audit, --baseline, introduced_in, deprecated_in, REQ-F-075, manifest schema_version
 - Enforced by: review
+
+## D-20: A def handler stays first-class; REQ-F-049 is met by reporting unfinished async work
+
+- Decided: 2026-12-25, in romamo/treaty#463
+- Rule: A plain def handler registers and runs with no warning or error, in 1.x and after; no check refuses it at registration, opt-in or in a major version. REQ-F-049 is met by putting async work the handler left unfinished or never awaited in the envelope, for def and async def handlers alike (UNAWAITED_TASKS, and the forgotten-await warning of romamo/treaty#507), and treaty asks cli-agent-spec to word REQ-F-049's criterion that way
+- Why: Every one of treaty's own built-in commands, and most handlers in apps, are plain def, so a registration warning or refusal would break or flood every app after 1.0; the harm REQ-F-049 guards against, work that never ran behind an ok: true, happens in both kinds of handler alike (a forgotten await answered ok: true in each on b60069c), so refusing def handlers would not prevent it
+- Applies to: src/treaty/_command.py, src/treaty/_app.py, src/treaty/_aio.py, handlers, async def, REQ-F-049, COMPLIANCE.md
+- Enforced by: review
