@@ -23,8 +23,8 @@ concurrency:
 
 env:
   # The spec commit treaty is verified against; tests find it as the sibling checkout.
-  # cli-agent-spec v1.16.0
-  SPEC_REF: 00c2c15a559f32bf46e1e1015adc4fd590b3db4d
+  # cli-agent-spec v1.22.0
+  SPEC_REF: 74b90e1219095e93160c0d51c7b6db46e339bd9c
 
 jobs:
   lint:

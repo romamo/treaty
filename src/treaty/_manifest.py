@@ -67,6 +67,16 @@ entry says ``requires_person: true`` (ManifestResponse 3.21, REQ-C-036, #431); a
 without one stays at ``SCHEMA_VERSION``. 3.20's CommandEntry.interruption treaty does not
 emit"""
 
+LIFECYCLE_SCHEMA_VERSION = "3.22"
+"""The version of a manifest with an entry stating its command's lifecycle,
+``introduced_in`` or ``deprecated_in`` with its ``replacement`` (ManifestResponse 3.22,
+REQ-F-075, #462); a manifest without one stays at ``PERSON_SCHEMA_VERSION`` or
+``SCHEMA_VERSION``"""
+
+LIFECYCLE_KEYS = ("introduced_in", "deprecated_in")
+"""The CommandEntry keys that need ``LIFECYCLE_SCHEMA_VERSION``; ``replacement`` comes only
+beside ``deprecated_in``"""
+
 EXEC_PATH = CommandPath("exec")
 """The ``exec`` built-in, which reads its plan from stdin as a buffered payload"""
 
@@ -505,7 +515,8 @@ def command_entry(
     flags = {} if command.passthrough else flag_entries(command)
     description = command.description
     if (old := command.deprecated) is not None:
-        # CommandEntry has no deprecation keys (04-D2); a baseline audit reads this marker
+        # The marker predates CommandEntry.deprecated_in (ManifestResponse 3.22, #462); the
+        # entry says deprecated_in below too, and a baseline audit reads this marker
         instead = "" if old.replacement is None else f"; use {old.replacement}"
         description = f"{description} (deprecated since {old.since}{instead})"
     if command.requires_person:
@@ -639,6 +650,13 @@ def command_entry(
             if f.secret
             for var in (command.secret_env_vars[f.name], *(n.name for n in f.spec.env))
         ]
+    # REQ-F-075 (ManifestResponse 3.22): the command's lifecycle; --schema adds removed_in
+    if command.introduced_in is not None:
+        out["introduced_in"] = command.introduced_in.value
+    if (retired := command.deprecated) is not None:
+        out["deprecated_in"] = retired.since
+        if retired.replacement is not None:
+            out["replacement"] = retired.replacement
     return out
 
 
@@ -665,11 +683,15 @@ def command_schema(
         max_stdin=max_stdin,
         max_line=max_line,
     )
+    # REQ-F-075: --schema keeps the lifecycle keys where it listed them before the manifest
+    # entry had them (#462), so a lock or baseline of its output does not move
+    for key in (*LIFECYCLE_KEYS, "replacement"):
+        entry.pop(key, None)
     entry["flags"] = entry["parameters"] = flag_entries(command)
     # REQ-O-014; not ManifestResponse keys
     entry["schema_version"] = command.schema_version.value
     entry["min_schema_version"] = command.min_schema_version.value
-    # REQ-F-075; not ManifestResponse keys (04-D2), so only here
+    # REQ-F-075: the manifest entry's keys, then removed_in, which only --schema lists
     if command.introduced_in is not None:
         entry["introduced_in"] = command.introduced_in.value
     if command.deprecated is not None:
@@ -845,9 +867,14 @@ def build_manifest(
                 entry["secret_env_vars"] = kept
             else:
                 del entry["secret_env_vars"]
-    # D-16: only a manifest listing a person-only command needs 3.21's requires_person
+    # D-16: only a manifest listing a person-only command needs 3.21's requires_person, and
+    # only one stating a command's lifecycle needs 3.22's keys (#462)
     person = any(cmd.requires_person for cmd in commands.values())
-    schema_version = PERSON_SCHEMA_VERSION if person else SCHEMA_VERSION
+    lifecycle = any(key in entry for entry in entries.values() for key in LIFECYCLE_KEYS)
+    if lifecycle:
+        schema_version = LIFECYCLE_SCHEMA_VERSION
+    else:
+        schema_version = PERSON_SCHEMA_VERSION if person else SCHEMA_VERSION
     # Everything an agent caches: a new global flag or shared code must change the etag
     shape: dict[str, object] = {
         "schema_version": schema_version,
