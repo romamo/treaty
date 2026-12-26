@@ -10,6 +10,106 @@ Apps built on treaty keep their own, structured schema changelog with
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-26
+
+### Fixed
+
+- `mcp serve` writes a failure before serving (a bad flag exits `2`), `SIGINT` (`130`), and
+  `SIGTERM` (`143`) in the resolved format: under `--format plain` the plain-text error every
+  other command prints, on stderr, where it wrote the JSON envelope whatever `--format` said.
+  JSON mode keeps the envelope on the last line of stderr, stdout stays the protocol's, and a
+  clean shutdown still writes nothing (REQ-C-032, D-18) (#461)
+- Contributors: the public API snapshot lists the framework `error.code` and warning codes
+  treaty emits (`error_codes`, `warning_codes`), read from `src/treaty` by an AST scan,
+  so renaming or dropping one such as `SCHEMA_DRIFT_DETECTED` fails CI without a
+  `### Breaking` entry, as docs/api.md says it should; a new code still passes (#479)
+- Contributors: the public API snapshot lists every built-in command and its own flags
+  (`builtins`), read from the manifest of an app with every option that registers a
+  built-in on, so removing a built-in such as `cleanup` or a flag such as
+  `--confirm-destructive` fails CI without a `### Breaking` entry; a new built-in or
+  flag still passes (#480)
+- A passthrough command's failure or signal (`DELEGATED_EXIT`, `TIMEOUT`, `CANCELLED`) follows
+  `--format`: under `--format plain` the plain-text error every other command prints, on
+  stderr, where it wrote the JSON envelope whatever `--format` said. JSON mode, the default off
+  a terminal, keeps the envelope on the last line of stderr, and the `--output` file gets the
+  envelope in every mode. `treaty-mcp` writes its failures before serving (bad usage, an app
+  that fails to load, a bound app, a closed stdin) and its `SIGINT`/`SIGTERM` in one format,
+  as `mcp serve` does: `TREATY_FORMAT`, else JSON off a terminal, where it printed the
+  failures as plain text and the signals as JSON. Stdout and the exit codes are unchanged
+  (REQ-C-031, REQ-C-032, D-18) (#504)
+- Docs: the reference and the stability chapter of the tutorial say that `treaty audit
+  --baseline` exits 79 (`AUDIT_FAILED`) on a removed command, flag, or exit code only with
+  `--strict`, and that without it the finding is reported and the exit stays 0, so a CI
+  step written from them no longer passes on a removal (#505)
+- A bad global flag on `mcp serve` or a passthrough command, such as `--format yaml`,
+  `--max-output x`, `--cwd` naming no directory, an unserved `--schema-version`, or the same
+  value through `<APP>_FORMAT` or `<APP>_MAX_OUTPUT_BYTES`, writes its error on stderr, where it
+  wrote the JSON envelope to the stdout the protocol or the delegated tool owns. A bad
+  `--format` resolves no format, so its error is the envelope on the last line of stderr;
+  otherwise it follows the resolved format, the plain-text error under `--format plain`. Every
+  other command keeps the envelope on stdout, and the exit code stays `2` (REQ-C-031,
+  REQ-C-032, D-18) (#511)
+- An unknown or misplaced flag before the path of `mcp serve` or a passthrough command, such
+  as `--bogus mcp serve` or `--project /tmp mcp serve`, writes its error on stderr, where it
+  wrote the JSON envelope to the stdout the protocol or the delegated tool owns. It follows
+  the resolved format, the plain-text error under `--format plain`; every other command keeps
+  the envelope on stdout, and the exit code stays `2` (D-18) (#528)
+- `--warnings-as-errors` fails a passthrough command whose `--output` file cannot be
+  written: the `OUTPUT_UNWRITABLE` warning came after the run was settled, so it exited 0;
+  it now exits 1 with `WARNINGS_AS_ERRORS`, and the audit log entry lists the warning
+  (REQ-O-025) (#529)
+
+### Added
+
+- A command's manifest entry states its lifecycle (REQ-F-075): `introduced_in` when it
+  declares `introduced_in=`, and `deprecated_in`, with `replacement` when it names one,
+  when it declares `deprecated=Deprecated(...)`. A manifest with either says
+  `schema_version` `3.22`; one without keeps the version it had, `3.19`, or `3.21` with
+  a person-only command. `--schema` still lists `removed_in` as well. CI checks against
+  cli-agent-spec v1.22.0, which allows the keys and makes REQ-F-075's criterion a check
+  before release, met by `treaty audit --baseline` (#462)
+
+### Changed
+
+- Contributors: `tests/test_public_api.py` also compares the public API snapshot with
+  `tests/data/public_api.released.json`, the snapshot as of the last stable release; a
+  removed or changed entry fails CI unless the changelog since that release has a
+  `### Breaking` entry, so the release bumps the major version. An added name, a new
+  optional or variadic parameter, and a new dataclass field with a default appended
+  after the others still pass. `docs/api.md` says how the check reads a change and how
+  to refresh the baseline after a stable release (#464)
+- A passthrough command that succeeds in any format but `json` and `jsonl` (`plain`, `tsv`,
+  `ndjson`, `id`, a custom one, or the terminal default) writes nothing of treaty's on
+  stderr, where it wrote its JSON envelope line whatever `--format` said; a warning the run
+  carries, such as `OUTPUT_UNWRITABLE`, is a `warning: <CODE>: <message>` line instead. JSON
+  mode, the default off a terminal, keeps the envelope on the last line of stderr, so a
+  caller that reads it passes `--format json` or `--output PATH`, whose file gets the
+  envelope in every mode; `--validate-only`, the tool's own stdout and stderr, and the exit
+  code are unchanged (REQ-C-031, D-18) (#519)
+- A replayed passthrough success (an idempotency key seen before, so no tool runs) in any
+  format but `json` and `jsonl` writes one line on stderr after its warning lines,
+  `note: IDEMPOTENT_REPLAY: the tool did not run; answered from the stored result`, where
+  it wrote nothing, so a caller can tell nothing ran; it is no warning, so
+  `--warnings-as-errors` keeps the replay exit 0. JSON mode, the `--output` file, stdout,
+  and the exit code are unchanged (#530)
+- Startup: a run of an app command no longer builds the built-in commands (`doctor`,
+  `status`, `completion`, and the rest) or loads the modules only they, or a feature the app
+  does not declare, need. A built-in is built when it is first read, as by the manifest or
+  the root `--help`
+- Records and a test comment no longer show local paths or private project names
+
+### Security
+
+- `treaty[mcp]` and `treaty[tiktoken]`: the lock file moves `opentelemetry-api` (through
+  `mcp`) to 1.46.2, past two denial-of-service fixes in trace-context parsing
+  (GHSA-xcq7-p3pf-p88h, GHSA-mf5v-w3w3-f6cg), and `certifi` (through `tiktoken`) to
+  2026.11.20, without the compromised emSign roots (GHSA-6q48-6c7w-9gw2). The extras never
+  pinned either package, so a new install already gets a fixed one; in an environment
+  installed earlier, upgrade `opentelemetry-api` to 1.45.2 or later and `certifi` to
+  2026.10.19 or later. treaty without extras has no dependencies and is not affected
+- Logging: a credential a library writes in its own log record, such as `crumb = '...'`, `Cookie: ...`, `?token=...`, a bearer token, or a password in a URL, is `[REDACTED]` on stderr, at every level; before, only declared secrets were (REQ-F-051)
+- Output: a credential nobody declared is `[REDACTED]` in what a library prints and in the text of an exception no handler caught, on stderr and in the envelope's `THIRD_PARTY_STDOUT` warning and `HANDLER_CRASHED` error, when it is written under its name (`Cookie: ...`, `?token=...`), as a bearer token, or as a password in a URL; before, only declared secrets were (REQ-F-051)
+
 ## [1.1.0] - 2026-11-07
 
 ### Changed
@@ -2035,7 +2135,8 @@ First release.
 - `treaty audit`, `treaty init`, and `treaty conformance`
 - The benchmark against argparse and click on the spec harness
 
-[Unreleased]: https://github.com/romamo/treaty/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/romamo/treaty/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/romamo/treaty/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/romamo/treaty/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/romamo/treaty/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/romamo/treaty/compare/v0.0.6...v0.1.0
