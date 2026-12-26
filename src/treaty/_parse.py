@@ -418,6 +418,12 @@ def path_words(argv: list[str]) -> list[str]:
     """The leading words of ``argv`` that may name a command: global options before and
     between them skipped, as ``_command_at`` skips them, up to the first other option or
     ``--``"""
+    return path_split(argv)[0]
+
+
+def path_split(argv: list[str]) -> tuple[list[str], int]:
+    """``path_words`` and the index in ``argv`` where they stop: the first other option,
+    ``--``, or the end"""
     words: list[str] = []
     i = 0
     while i < len(argv) and argv[i] != "--":
@@ -437,7 +443,23 @@ def path_words(argv: list[str]) -> list[str]:
             continue
         words.append(tok)
         i += 1
-    return words
+    return words, i
+
+
+def without_globals(argv: list[str]) -> list[str]:
+    """``argv`` without its global options and their values, up to ``--``, as
+    ``split_globals`` leaves its rest, read without validating a value"""
+    rest: list[str] = []
+    i = 0
+    while i < len(argv) and argv[i] != "--":
+        tok = argv[i]
+        if _global(tok):
+            name, eq, _ = tok[2:].partition("=")
+            i += 2 if tok.startswith("--") and not eq and name in VALUED_GLOBALS else 1
+            continue
+        rest.append(tok)
+        i += 1
+    return [*rest, *argv[i:]]
 
 
 def bind_values(argv: list[str], known: Mapping[CommandPath, Command]) -> list[str]:

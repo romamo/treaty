@@ -461,6 +461,8 @@ def test_a_clean_shutdown_warning_line_has_no_terminal_escapes() -> None:
         ("plain", ["--max-output", "x"], {"SERVECTL_FORMAT": "plain"}),
         ("json", ["--bogus"], {}),  # an unknown flag before the path (#528)
         ("plain", ["--format", "plain", "--bogus"], {}),
+        ("json", ["--max-output", "100", "--bogus"], {}),  # a bad value, then one (#534)
+        ("plain", ["--format", "plain", "--max-output", "100", "--bogus"], {}),
         ("json", ["--project", "/tmp"], {}),  # mcp serve's own flag, misplaced
         ("plain", ["--format", "plain", "--project", "/tmp"], {}),
     ],
@@ -482,6 +484,28 @@ def test_a_bad_global_flag_answers_on_stderr_not_the_protocols_stdout(
     else:
         envelope = json.loads(err.getvalue().strip().splitlines()[-1])
         assert envelope["error"]["code"] == "ARG_ERROR"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--bogus", "mcp", "--format", "json", "serve"],  # a global's value is no word
+        ["--bogus", "mcp", "--max-output", "100", "serve"],
+        ["--max-output", "100", "--bogus", "mcp", "--format", "json", "serve"],
+    ],
+)
+def test_a_global_between_the_path_words_after_an_unknown_flag_answers_on_stderr(
+    project: Path, argv: list[str]
+) -> None:
+    """A global flag's value after the unknown flag hides no path word: mcp serve still
+    owns stdout (#534)"""
+    import io
+
+    out, err = io.StringIO(), io.StringIO()
+    full = [*argv, "--project", str(project)]
+    code = _servectl().run(full, stdin=io.StringIO(), stdout=out, stderr=err, env={})
+    assert code == 2 and out.getvalue() == ""
+    assert json.loads(err.getvalue().strip().splitlines()[-1])["error"]["code"] == "ARG_ERROR"
 
 
 @pytest.mark.parametrize("form", ["json", "plain"])
