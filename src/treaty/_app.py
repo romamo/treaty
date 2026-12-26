@@ -4529,6 +4529,9 @@ class _Run:
         """The process's stdout and stdin, when argv named ``mcp serve`` (#239)"""
         self.provided_secrets: list[object] = []
         """The values of a provided tool call's secret properties (#240)"""
+        self.record_secrets: set[str] = set()
+        """Spellings of the secret-named fields of each ``stdin_records=`` record whose
+        ``__post_init__`` crashed, redacted from ``HANDLER_CRASHED`` and its traceback (#549)"""
         self.provided_call: tuple[str, Mapping[str, object], bool] | None = None
         """The tool name and arguments of a provided MCP tool's call (#240), which its
         audit entry lists in place of the synthetic command's empty arguments"""
@@ -5001,7 +5004,7 @@ class _Run:
             if invocation.records is not None
             else None
             if command.stdin_records is None or invocation.lines is None
-            else Records(invocation.lines, command.stdin_records, self._warn),
+            else Records(invocation.lines, command.stdin_records, self._warn, self.record_secrets),
             _wire=self.wire,
             argv_rest=invocation.argv_rest,
             page=page,
@@ -7536,9 +7539,10 @@ class _Run:
         meta: Mapping[str, object],
     ) -> Envelope:
         """A handler bug: the traceback goes to stderr and the envelope names the exception,
-        so every exit still carries an envelope. Secret argument values are redacted.
+        so every exit still carries an envelope. Secret argument values are redacted in both,
+        and so are the secret fields of a record whose ``__post_init__`` crashed (#549).
         ``sys.exit()`` counts: a handler ends a run by returning or raising ``Exit``."""
-        redact = self._redactor(command, args)
+        redact = replacer(self._secret_spellings(command, args) | self.record_secrets)
         if self.trace_id is not None:
             self.err.write(f"{self.app.name}: {command.path} crashed{self._trace_suffix()}\n")
         self.err.write(_traceback(exc, redact))
@@ -8264,7 +8268,7 @@ class _Run:
         """REQ-C-037's batch form: a ``stdin_records=`` command returning ``Batch[T]``
         reads and builds every record before its handler runs, so a malformed one is a
         phase 1 error naming its line (REQ-C-006) and no record is acted on"""
-        records = Records(lines, spec, self._warn)
+        records = Records(lines, spec, self._warn, self.record_secrets)
         started, meta = self.started, meta or {}
         try:
             # A writer that keeps the pipe open must still be able to cancel the read
