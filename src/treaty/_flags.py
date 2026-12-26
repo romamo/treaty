@@ -275,18 +275,7 @@ class FieldInfo:
         are public, so neither is inferred one"""
         if self.spec.secret is not None:
             return self.spec.secret
-        item = self.classified.item
-        public = (FlagType.BOOLEAN, FlagType.ENUM, FlagType.OBJECT)
-        if self.classified.is_map:
-            # A mapping's values carry no names of their own, so its name speaks for them,
-            # as a tuple's does: api_keys: dict[str, str] holds secrets (#299)
-            if all(v.flag_type in public or v.int_values for v in self.classified.values):
-                return False
-            return secret_name(self.name)
-        target = self.classified if item is None else item
-        if target.flag_type in public or target.int_values:
-            return False  # an object's own fields say which of them hold a secret
-        return secret_name(self.name)
+        return inferred_secret(self.name, self.classified)
 
     @property
     def object_type(self) -> Classified | None:
@@ -480,6 +469,24 @@ class FieldInfo:
         if variadic:
             entry["variadic"] = True
         return entry
+
+
+_PUBLIC_TYPES = (FlagType.BOOLEAN, FlagType.ENUM, FlagType.OBJECT)
+
+
+def inferred_secret(name: str, classified: Classified) -> bool:
+    """A field whose name says it holds a secret; a boolean can never be one, and an enum's
+    values are public, so neither is inferred one. An array's or a mapping's name speaks for
+    its items, as ``api_keys: tuple[str, ...]`` or ``dict[str, str]`` (#299)"""
+    if classified.is_map:
+        if all(v.flag_type in _PUBLIC_TYPES or v.int_values for v in classified.values):
+            return False
+        return secret_name(name)
+    item = classified.item
+    target = classified if item is None else item
+    if target.flag_type in _PUBLIC_TYPES or target.int_values:
+        return False  # an object's own fields say which of them hold a secret
+    return secret_name(name)
 
 
 def object_schema(prop: JsonSchema, flag: str) -> JsonSchema:

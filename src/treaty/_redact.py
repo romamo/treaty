@@ -15,6 +15,8 @@ from typing import cast
 from ._envelope import strip_7bit_escapes, strip_escapes
 
 REDACTED = "[REDACTED]"
+MIN_REDACTED = 4
+"""Shorter values would redact every digit or letter they share with a message"""
 OMITTED = "[OMITTED]"
 """A field declared ``audit=False``, as the audit log writes it"""
 

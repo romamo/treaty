@@ -20,8 +20,9 @@ run for short valid input:
 
 Each record is checked as an exec line's argument values are, field by field against the
 dataclass's annotations, then built, so its ``__post_init__`` runs. A line that fails ends
-the run with ``RECORD_INVALID``, its 1-based number and the field in ``context``. Every
-failure here exits 1: the handler has started (REQ-F-002).
+the run with ``RECORD_INVALID``, its 1-based number and the field in ``context``; the
+values of its secret-named fields are ``[REDACTED]`` there (#544). Every failure here
+exits 1: the handler has started (REQ-F-002).
 
 A batch command (one returning ``Batch[T]``) reads its records ahead instead, before the
 handler runs (``Records.read_ahead``), so it acts on none when one is malformed: each
@@ -32,6 +33,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import json
 import typing
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping
@@ -39,11 +41,11 @@ from dataclasses import dataclass
 
 from ._adapters import OutputAdapters
 from ._errors import CliExit, ParseError, RegistrationError, SchemaError, UserCodeError, user_code
-from ._flags import apply_scalar
+from ._flags import apply_scalar, inferred_secret
 from ._lines import Lines
 from ._parse import check_json_base
 from ._protect import SOURCE_KEY, TRUSTED_KEY, protect
-from ._redact import scrub
+from ._redact import MIN_REDACTED, line_fragments, replacer, scrub, scrub_fields
 from ._scalars import ScalarRegistry
 from ._schema import JsonSchema, schema_for
 from ._types import Classified, FlagType, classify, type_hints
@@ -79,6 +81,11 @@ class RecordField:
     name: str
     target: Classified
     required: bool
+
+    @property
+    def secret(self) -> bool:
+        """Named for a secret, as an argument field is inferred one"""
+        return inferred_secret(self.name, self.target)
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,11 +130,38 @@ class RecordSpec:
         return any(f.name == name for f in self.fields)
 
     def build(self, value: object, line: int) -> object:
-        """One record from a JSON value, or ``RECORD_INVALID`` naming the line and field"""
+        """One record from a JSON value, or ``RECORD_INVALID`` naming the line and field,
+        its secret-named fields' values written as ``[REDACTED]`` (#544)"""
         if not isinstance(value, dict):
             raise _invalid(line, None, f"line {line} is a JSON {_kind(value)}, not an object")
-        known = {f.name: f for f in self.fields}
         values: dict[str, object] = {}
+        try:
+            return self._build(value, values, line)
+        except CliExit as exc:
+            if exc.code == RECORD_INVALID:
+                self._scrub(exc, value, values)
+            raise
+
+    def _scrub(self, exc: CliExit, raw: dict[str, object], built: dict[str, object]) -> None:
+        """Replace in ``exc`` every spelling of the record's secret-named fields' values,
+        as the input gave them and as they were built (a scalar's ``parse=`` result)"""
+        spellings: set[str] = set()
+        for f in self.fields:
+            if f.secret:
+                for given in (raw, built):
+                    if f.name in given:
+                        spellings |= _spellings(given[f.name])
+        if not spellings:
+            return
+        redact = replacer(spellings | line_fragments(spellings, MIN_REDACTED))
+        exc.message = redact(exc.message)
+        if exc.suggestion is not None:
+            exc.suggestion = redact(exc.suggestion)
+        exc.context = scrub_fields(exc.context, redact)
+
+    def _build(self, value: dict[str, object], values: dict[str, object], line: int) -> object:
+        """The record, each field's built value kept in ``values`` as it is built"""
+        known = {f.name: f for f in self.fields}
         for key, raw in value.items():
             if key in _TRUST_KEYS:
                 continue
@@ -166,23 +200,44 @@ def _value(spec: RecordField, raw: object, line: int) -> object:
         if target.optional:
             return None
         raise _invalid(line, spec.name, f"line {line}: {spec.name!r} is null")
+    secret = spec.secret
     try:
         if target.flag_type is FlagType.ARRAY:
             item = target.item
             if not isinstance(raw, list) or item is None:
                 raise ParseError(f"{spec.name!r} expects an array")
-            items = [_scalar(item, v, spec.name) for v in raw]
+            items = [_scalar(item, v, spec.name, secret) for v in raw]
             return list(items) if typing.get_origin(target.base) is list else tuple(items)
-        return _scalar(target, raw, spec.name)
+        return _scalar(target, raw, spec.name, secret)
     except ParseError as exc:
         raise _invalid(line, spec.name, f"line {line}: {exc.message}") from None
 
 
-def _scalar(target: Classified, raw: object, name: str) -> object:
+def _scalar(target: Classified, raw: object, name: str, secret: bool) -> object:
     base = check_json_base(target, raw, name)
     if target.scalar is None:
         return base
-    return apply_scalar(target.scalar, base, name)
+    # A secret's parser may quote the value in its message, so its message is left out
+    return apply_scalar(target.scalar, base, name, secret=secret)
+
+
+def _spellings(value: object) -> set[str]:
+    """Every spelling of a secret field's value a message may quote, at least
+    ``MIN_REDACTED`` long: its ``str`` and ``repr``, the escaped forms ``repr`` and JSON put
+    in a message, and those of each item of an array or mapping, one secret each"""
+    if value is None:
+        return set()
+    values = [value]
+    if isinstance(value, dict):
+        values += value.values()
+    elif isinstance(value, (list, tuple)):
+        values += value
+    spellings: set[str] = set()
+    for one in values:
+        for form in (str(one), repr(one)):
+            if len(form) >= MIN_REDACTED:
+                spellings |= {form, repr(form)[1:-1], json.dumps(form)[1:-1]}
+    return spellings
 
 
 def _kind(value: object) -> str:
