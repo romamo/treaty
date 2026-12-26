@@ -173,6 +173,42 @@ def test_a_malformed_record_exits_2_naming_it_before_any_record_is_acted_on(
         assert error["message"] == "Line 3 lacks target."
 
 
+def test_validate_only_checks_a_batch_s_records_and_runs_no_handler(tmp_path: Path) -> None:
+    # --validate-only reads a batch's records as a real run does, then stops (#543)
+    lines = moves(A, B, {"source": "/notes/c.md"})
+    plan = tmp_path / "moves.jsonl"
+    plan.write_text(lines, encoding="utf-8")
+    exec_line = (
+        json.dumps({"_cmd": "move", "validate_only": True, "input_lines": lines.splitlines()})
+        + "\n"
+    )
+    for argv, stdin in (
+        (["move", "--validate-only"], lines),
+        (["move", "--validate-only", "--input-file", str(plan)], None),
+        (["exec"], exec_line),
+    ):
+        acted: list[str] = []
+        code, envelope = run(notes_app(acted), argv, stdin)
+        assert acted == [] and envelope["meta"]["exit_code"] == 2, argv
+        assert code == (1 if argv == ["exec"] else 2)
+        error = envelope["error"]
+        assert error["code"] == "ARG_ERROR" and error["phase"] == "validation"
+        assert error["context"] == {"line": 3, "field": "target"}
+    acted = []
+    code, envelope = run(notes_app(acted), ["move", "--validate-only"], moves(A, B))
+    assert code == 0 and acted == [] and envelope["meta"]["validation_only"] is True
+    err = io.StringIO()
+    code = notes_app(acted).run(
+        ["move", "--validate-only", "--format", "plain"],
+        stdin=io.StringIO(lines),
+        stdout=io.StringIO(),
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    assert code == 2 and acted == [] and "Line 3 lacks target." in err.getvalue()
+
+
 def test_every_malformed_record_of_a_batch_is_listed_at_once() -> None:
     acted: list[str] = []
     lines = moves({"source": 3, "target": "/old/x.md"}, A) + "{not json\n"
