@@ -129,37 +129,46 @@ class RecordSpec:
         """Whether the record type has a field of that name"""
         return any(f.name == name for f in self.fields)
 
-    def build(self, value: object, line: int) -> object:
+    def build(self, value: object, line: int, crashed: set[str]) -> object:
         """One record from a JSON value, or ``RECORD_INVALID`` naming the line and field,
-        its secret-named fields' values written as ``[REDACTED]`` (#544)"""
+        its secret-named fields' values written as ``[REDACTED]`` (#544). A ``__post_init__``
+        that crashes adds their spellings to ``crashed``, for ``HANDLER_CRASHED`` (#549)"""
         if not isinstance(value, dict):
             raise _invalid(line, None, f"line {line} is a JSON {_kind(value)}, not an object")
         values: dict[str, object] = {}
         try:
-            return self._build(value, values, line)
+            return self._build(value, values, line, crashed)
         except CliExit as exc:
             if exc.code == RECORD_INVALID:
                 self._scrub(exc, value, values)
             raise
 
-    def _scrub(self, exc: CliExit, raw: dict[str, object], built: dict[str, object]) -> None:
-        """Replace in ``exc`` every spelling of the record's secret-named fields' values,
-        as the input gave them and as they were built (a scalar's ``parse=`` result)"""
+    def _secret_spellings(self, raw: dict[str, object], built: dict[str, object]) -> set[str]:
+        """Every spelling of the record's secret-named fields' values, as the input gave
+        them and as they were built (a scalar's ``parse=`` result), each line of a
+        multi-line one too"""
         spellings: set[str] = set()
         for f in self.fields:
             if f.secret:
                 for given in (raw, built):
                     if f.name in given:
                         spellings |= _spellings(given[f.name])
+        return spellings | line_fragments(spellings, MIN_REDACTED)
+
+    def _scrub(self, exc: CliExit, raw: dict[str, object], built: dict[str, object]) -> None:
+        """Replace in ``exc`` every spelling of the record's secret-named fields' values"""
+        spellings = self._secret_spellings(raw, built)
         if not spellings:
             return
-        redact = replacer(spellings | line_fragments(spellings, MIN_REDACTED))
+        redact = replacer(spellings)
         exc.message = redact(exc.message)
         if exc.suggestion is not None:
             exc.suggestion = redact(exc.suggestion)
         exc.context = scrub_fields(exc.context, redact)
 
-    def _build(self, value: dict[str, object], values: dict[str, object], line: int) -> object:
+    def _build(
+        self, value: dict[str, object], values: dict[str, object], line: int, crashed: set[str]
+    ) -> object:
         """The record, each field's built value kept in ``values`` as it is built"""
         known = {f.name: f for f in self.fields}
         for key, raw in value.items():
@@ -187,6 +196,12 @@ class RecordSpec:
             raise _invalid(line, exc.field, f"line {line}: {exc.message}") from None
         except InvalidValue as exc:
             raise _invalid(line, None, f"line {line}: {exc}") from None
+        except CliExit:
+            raise
+        except Exception:  # noqa: BLE001 - __post_init__ is user code; re-raised as it is
+            # A bug, answered HANDLER_CRASHED, whose message may quote a secret field
+            crashed.update(self._secret_spellings(value, values))
+            raise
 
 
 def _has_default(cls: type, name: str) -> bool:
@@ -273,10 +288,13 @@ def _refused(exc: CliExit) -> ParseError:
 class Records(Iterator[object]):
     """``ctx.stdin_records``: each record of the input, built as the handler iterates"""
 
-    def __init__(self, lines: Lines, spec: RecordSpec, warn: WarnSink) -> None:
+    def __init__(self, lines: Lines, spec: RecordSpec, warn: WarnSink, crashed: set[str]) -> None:
         self._lines = lines
         self._spec = spec
         self._warn = warn
+        self._crashed = crashed
+        """Spellings of the secret fields of each record whose ``__post_init__`` crashed,
+        which the run redacts from ``HANDLER_CRASHED`` (#549)"""
         self._queue: deque[tuple[int, object]] = deque()
         self._ended = False
         self._events = 0
@@ -293,7 +311,7 @@ class Records(Iterator[object]):
                 raise StopIteration
             return self._built.popleft()
         line, value = self._next_value()
-        return self._spec.build(value, line)
+        return self._spec.build(value, line, self._crashed)
 
     def read_ahead(self) -> None:
         """Read and build every record now, before the handler runs, which then iterates
@@ -314,7 +332,9 @@ class Records(Iterator[object]):
                 refused.append(_refused(exc))  # a line that is not JSON; the next may be
                 continue
             try:
-                built.append(user_code(functools.partial(self._spec.build, value, line)))
+                built.append(
+                    user_code(functools.partial(self._spec.build, value, line, self._crashed))
+                )
             except UserCodeError as exc:
                 cause = exc.cause
                 if not isinstance(cause, CliExit):
