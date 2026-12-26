@@ -169,8 +169,8 @@ def test_treaty_flags_go_before_the_path() -> None:
 
 def test_a_flag_the_command_lacks_before_the_path_names_where_the_tools_go() -> None:
     ran = run(["--timeout", "5", "ingest", "extract", "x"])
-    assert ran.code == 2
-    error = json.loads(ran.stdout)["error"]  # no tool ran: stdout is still treaty's
+    assert ran.code == 2 and ran.stdout == ""  # the tool's stdout, even unrun (#528)
+    error = ran.envelope["error"]
     assert error["context"]["command"] == "ledger ingest"
     assert "every token after its path goes to the tool" in error["message"]
 
@@ -409,6 +409,10 @@ def test_a_signal_is_written_in_the_resolved_format(
         ("plain", ["--format", "plain", "--verbose", "--quiet"], {}),
         ("json", ["--format", "plain", "--format", "json"], {}),  # globals not yet bound
         ("json", ["--format", "json", "--cwd", "/no/such/dir"], {}),
+        ("json", ["--bogus"], {}),  # an unknown flag before the path (#528)
+        ("plain", ["--format", "plain", "--bogus"], {}),
+        ("json", ["--project", "/tmp"], {}),  # its value is no command word
+        ("plain", ["--format", "plain", "--project", "/tmp"], {}),
     ],
 )
 def test_a_bad_global_flag_is_written_on_stderr(
@@ -432,6 +436,7 @@ def test_an_unserved_schema_version_is_written_on_stderr() -> None:
     [
         ["--format", "yaml", "version"],
         ["--max-output", "ingest", "version"],  # a flag's value is no command word
+        ["--bogus", "version"],  # a misplaced flag of a command that keeps stdout (#528)
     ],
 )
 def test_a_bad_global_flag_of_another_command_stays_on_stdout(argv: list[str]) -> None:

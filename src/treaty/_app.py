@@ -2171,7 +2171,11 @@ class App:
         passthrough command's tool owns, read from its path words before the globals
         are bound: a global option's value is skipped as ``split_globals`` takes it, so
         it is never read as a command word (#511)"""
-        path = resolve_path(path_words(argv), self._commands).path
+        return self._owns_stdout(resolve_path(path_words(argv), self._commands).path)
+
+    def _owns_stdout(self, path: CommandPath | None) -> bool:
+        """Whether a protocol (``mcp serve``) or a passthrough command's tool owns the
+        stdout of the command at ``path``"""
         if path is None:
             return False
         return self._commands[path].passthrough or protocol_command(self, path)
@@ -2688,7 +2692,12 @@ class App:
             # An unroutable path is an error even with --help or --schema, which would
             # otherwise answer with exit 0 about the enclosing group
             if route.tokens[0].startswith("-") and format_hint(route.tokens[0]) is None:
+                # The command the flag was meant for, which the error names, decides
+                # whose stdout it is: path_words stops at an unknown flag (#528)
+                meant = misplaced_flag_target(route, self._commands)
+                run.delegating = owned or self._owns_stdout(meant)
                 return run.emit(mode, run.arg_error(self._misplaced_flag(route)))
+            run.delegating = owned
             typed = without_value(route.tokens[0])
             context = {
                 "argument": typed,
