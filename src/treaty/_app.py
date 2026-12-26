@@ -2678,6 +2678,8 @@ class App:
         run.check_update(mode, skip=globals_.no_update_check)
         if globals_.show_config:
             if config_error is not None:
+                # Its success stays on stdout; its error is the command's failure (#527)
+                run.delegating = owned
                 return run.emit(mode, run.arg_error(config_error))
             return run.show_config(mode)
         route = resolve_path(rest, self._commands)

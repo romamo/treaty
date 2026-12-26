@@ -453,6 +453,57 @@ def test_a_bad_global_flag_is_written_on_stderr(
     _answers_in(form, ran.stderr, "ARG_ERROR")
 
 
+@dataclass(frozen=True)
+class Region:
+    region: str = "eu"
+
+
+def _configured() -> App:
+    """A passthrough command in an app with settings, whose config layers are read"""
+    app = App("ledger", version="1.0.0", settings=Region)
+
+    @app.command(
+        "ingest",
+        description="Run the tool",
+        danger_level="mutating",
+        exit_codes=(),
+        passthrough=True,
+    )
+    def ingest(args: NoArgs, ctx: Ctx) -> int:
+        return 0
+
+    return app
+
+
+@pytest.mark.parametrize("form", ["json", "plain"])
+@pytest.mark.parametrize(
+    ("code", "env"),
+    [
+        ("CONFIG_INVALID", {}),  # a config layer that is no TOML
+        ("TRACE_ID_INVALID", {"TOOL_TRACE_ID": "a\x01b"}),
+    ],
+)
+def test_show_configs_error_is_written_on_stderr(
+    tmp_path: Path, form: str, code: str, env: dict[str, str]
+) -> None:
+    """--show-config's success may stay on stdout; its error, a bad config layer or
+    TOOL_TRACE_ID, is the tool's command's failure, so it goes to stderr (#527, D-18)"""
+    config = tmp_path / "config.toml"
+    config.write_text("x = [[\n", encoding="utf-8")
+    argv = ["--format", form, "--show-config", "--config", str(config), "ingest", "x"]
+    ran = run(argv, app=_configured(), env=env)
+    assert ran.code == 2 and ran.stdout == ""
+    _answers_in(form, ran.stderr, code)
+
+
+def test_show_configs_error_of_another_command_stays_on_stdout(tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text("x = [[\n", encoding="utf-8")
+    ran = run(["--show-config", "--config", str(config), "version"], app=_configured())
+    assert ran.code == 2 and ran.stderr == ""
+    assert json.loads(ran.stdout)["error"]["code"] == "CONFIG_INVALID"
+
+
 def test_an_unserved_schema_version_is_written_on_stderr() -> None:
     ran = run(["--format", "json", "--schema-version", "99", "ingest", "echo"])
     assert ran.code == 2 and ran.stdout == ""
