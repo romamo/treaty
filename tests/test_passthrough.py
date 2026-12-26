@@ -475,6 +475,38 @@ def test_a_success_under_plain_writes_its_warnings_as_lines(tmp_path: Path) -> N
     assert line.startswith("warning: OUTPUT_UNWRITABLE: The envelope could not be written")
 
 
+@pytest.mark.parametrize("form", ["plain", "json"])
+def test_warnings_as_errors_fails_on_an_unwritable_output(form: str, tmp_path: Path) -> None:
+    """REQ-O-025 covers every warning, the --output file's own too (#529)"""
+    target, log = tmp_path / "missing" / "envelope.json", tmp_path / "audit.jsonl"
+    argv = ["--format", form, "--warnings-as-errors", "--output", str(target)]
+    ran = run([*argv, "ingest", "extract", "s.csv"], env={"LEDGER_AUDIT_LOG": str(log)})
+    assert ran.code == 1 and ran.stdout == "entries of s.csv\n"
+    _answers_in(form, ran.stderr, "WARNINGS_AS_ERRORS")
+    [line] = log.read_text().splitlines()
+    entry = json.loads(line)
+    assert entry["exit_code"] == 1 and entry["warnings"] == ["OUTPUT_UNWRITABLE"]
+    if form == "json":
+        assert ran.envelope["error"]["context"]["codes"] == ["OUTPUT_UNWRITABLE"]
+        assert [w["code"] for w in ran.envelope["warnings"]] == ["OUTPUT_UNWRITABLE"]
+
+
+def test_an_unwritable_output_is_a_warning_without_warnings_as_errors(tmp_path: Path) -> None:
+    target = tmp_path / "missing" / "envelope.json"
+    ran = run(["--format", "json", "--output", str(target), "ingest", "extract", "s.csv"])
+    assert ran.code == 0 and ran.envelope["ok"] is True
+    assert [w["code"] for w in ran.envelope["warnings"]] == ["OUTPUT_UNWRITABLE"]
+
+
+def test_the_output_file_keeps_an_audit_log_warning(tmp_path: Path) -> None:
+    target = tmp_path / "envelope.json"
+    env = {"LEDGER_AUDIT_LOG": str(tmp_path)}  # a directory: the log cannot be appended to
+    ran = run(["--output", str(target), "ingest", "extract", "s.csv"], env=env)
+    assert ran.code == 0
+    assert json.loads(target.read_text()) == ran.envelope
+    assert [w["code"] for w in ran.envelope["warnings"]] == ["AUDIT_LOG_UNAVAILABLE"]
+
+
 @pytest.mark.parametrize("form", ["plain", "tsv", "ndjson"])
 def test_validate_only_keeps_its_envelope_in_a_text_format(form: str) -> None:
     """--validate-only runs no tool, so its envelope is the whole answer (#519)"""
