@@ -358,7 +358,8 @@ failure or a signal (`DELEGATED_EXIT`, `TIMEOUT`, `CANCELLED`) follows `--format
 `--format plain` prints the plain-text error any command prints instead (D-18). A success
 writes the envelope line in JSON mode only: in any other format treaty writes nothing
 on stderr but a `warning: <CODE>: <message>` line for each warning the run carries, such
-as `OUTPUT_UNWRITABLE`. A replay of a session idempotency key adds, after them, the line
+as `OUTPUT_UNWRITABLE`. A replay of an idempotency key, a session's or an explicit
+`--idempotency-key`, adds after them the line
 `note: IDEMPOTENT_REPLAY: the tool did not run; answered from the stored result`, which
 is not a warning. A bad global flag before the path (`--format yaml`,
 `--max-output x`), or an unknown or misplaced one (`--bogus`, `--timeout 5`), is refused

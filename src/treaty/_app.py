@@ -4604,8 +4604,9 @@ class _Run:
         """The answer of a run whose stdout a passthrough command's tool (#35) or a
         protocol (``mcp serve``) owns, on stderr: a failure or a signal in ``mode``, the
         envelope as the last line in JSON mode (D-18, #461, #504); a passthrough
-        command's success as one JSON line in JSON mode and only its warning lines in a
-        text format (REQ-C-031, #519). Its ``--output`` file gets the envelope in every
+        command's success as one JSON line in JSON mode and in a text format its warning
+        lines, then the replay note when it replayed an idempotency key (REQ-C-031,
+        #519, #530). Its ``--output`` file gets the envelope in every
         mode. No byte cap: the envelope holds treaty's report, never the tool's
         output (#35)"""
         unsettled = self._reported_stray(envelope)
@@ -4637,8 +4638,9 @@ class _Run:
             return self.failure_on_stderr(mode, envelope)
         if mode is not Format.JSON and not envelope.extra_meta.get("validation_only"):
             # REQ-C-031: the envelope in JSON mode only; a text format's success writes
-            # just its warnings, as plain lines (#519). --validate-only ran no tool, so
-            # its envelope is the whole answer
+            # its warnings as plain lines (#519), then the replay note after them when
+            # it replayed an idempotency key (#530). --validate-only ran no tool, so its
+            # envelope is the whole answer
             self._shutdown_diagnostics(envelope)
             if envelope.extra_meta.get("idempotency_hit") is True:
                 self._replay_note()
@@ -4695,8 +4697,8 @@ class _Run:
         self.err.stream.flush()
 
     def _replay_note(self) -> None:
-        """A replayed passthrough success in a text format, which writes nothing else of
-        treaty's, says on stderr that no tool ran (#530). A note, not a warning: the
+        """A replayed passthrough success in a text format says on stderr that no tool
+        ran, in a line after its warning lines, if any (#530). A note, not a warning: the
         envelope's ``warnings`` stay as they are, so ``--warnings-as-errors`` keeps a
         correct replay a success"""
         line = "note: IDEMPOTENT_REPLAY: the tool did not run; answered from the stored result"
