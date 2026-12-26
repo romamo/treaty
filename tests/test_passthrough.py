@@ -216,6 +216,34 @@ def test_a_session_repeat_of_the_same_argv_is_not_run_again(tmp_path: Path) -> N
     assert other.stdout == "entries of b.csv\n"
 
 
+REPLAY_NOTE = "note: IDEMPOTENT_REPLAY: the tool did not run; answered from the stored result"
+
+
+@pytest.mark.parametrize("flags", [[], ["--warnings-as-errors"]])
+def test_a_replay_under_plain_says_the_tool_did_not_run(flags: list[str], tmp_path: Path) -> None:
+    """A replay's success writes nothing else under a text format, so a note line tells
+    the caller nothing ran; it is no warning, so --warnings-as-errors keeps exit 0 (#530)"""
+    env = {"LEDGER_SESSION": "s1", "LEDGER_STATE_DIR": str(tmp_path)}
+    argv = ["--format", "plain", *flags, "ingest", "extract", "a.csv"]
+    first = run(argv, env=env)
+    assert first.code == 0 and first.stdout == "entries of a.csv\n" and first.stderr == ""
+    again = run(argv, env=env)
+    assert again.code == 0 and again.stdout == ""
+    assert again.stderr == REPLAY_NOTE + "\n"
+
+
+def test_a_replay_in_json_mode_writes_only_its_envelope(tmp_path: Path) -> None:
+    env = {"LEDGER_SESSION": "s1", "LEDGER_STATE_DIR": str(tmp_path)}
+    argv = ["--format", "json", "ingest", "extract", "a.csv"]
+    run(argv, env=env)
+    again = run(argv, env=env)
+    assert again.code == 0 and again.stdout == ""
+    [line] = again.stderr.splitlines()
+    assert json.loads(line) == again.envelope
+    assert again.envelope["meta"]["idempotency_hit"] is True
+    assert again.envelope["warnings"] == []
+
+
 def test_the_audit_log_records_the_run_without_its_raw_argv(tmp_path: Path) -> None:
     log = tmp_path / "audit.jsonl"
     ran = run(["ingest", "extract", "secret-token"], env={"LEDGER_AUDIT_LOG": str(log)})
