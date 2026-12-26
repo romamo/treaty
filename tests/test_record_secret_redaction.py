@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from treaty import App, Batch, Ctx, Item, NoArgs, ParseError
+from treaty import App, Batch, Ctx, Exit, Item, NoArgs, ParseError
 from treaty._values import InvalidValue
 
 SECRET = "tok-9f8e7d6c5b4a"
@@ -126,3 +126,63 @@ def test_a_failing_record_without_secret_fields_keeps_its_message() -> None:
     stdin = json.dumps({"user": "ann"}) + "\n"
     envelope, _ = run(["count"], stdin, "json")
     assert envelope["error"]["message"].startswith("Line 1 lacks api_token")
+
+
+@dataclass(frozen=True, slots=True)
+class Revoked:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT(
+            f"api_token {self.api_token!r} of {self.user} is revoked",
+            code="TOKEN_REVOKED",
+            context={"user": self.user, "seen": [{"value": self.api_token}]},
+            suggestion=f"replace {self.api_token} with a live token",
+        )
+
+
+def revoked_app() -> App:
+    app = App("revoked", version="1.0.0")
+
+    @app.command("count", description="Count logins", danger_level="safe",
+                 exit_codes=("CONFLICT",), stdin_records=Revoked)  # fmt: skip
+    def count(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        return {"count": sum(1 for _ in ctx.stdin_records)}
+
+    @app.command("revoke", description="Revoke logins", danger_level="mutating",
+                 exit_codes=("CONFLICT",), stdin_records=Revoked)  # fmt: skip
+    def revoke(args: NoArgs, ctx: Ctx) -> Batch[Done]:
+        return Batch([Item(r.user, Done(effect="revoked")) for r in ctx.stdin_records])
+
+    return app
+
+
+@pytest.mark.parametrize("verbosity", [[], ["-v"], ["--debug"]])
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+@pytest.mark.parametrize("command", ["count", "revoke"])
+def test_an_exit_from_a_records_post_init_redacts_its_secret_fields(
+    command: str, fmt: str, verbosity: list[str]
+) -> None:
+    # Lazy streaming and a Batch's read-ahead alike (#547): the author's code and exit
+    # status stay, the secret-named field's value does not
+    out, err = io.StringIO(), io.StringIO()
+    stdin = json.dumps({"user": "ann", "api_token": SECRET}) + "\n"
+    status = revoked_app().run(
+        [command, "--format", fmt, *verbosity],
+        stdin=io.StringIO(stdin),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    text = out.getvalue() + err.getvalue()
+    assert SECRET not in text
+    assert "[REDACTED]" in text and "of ann is revoked" in text
+    assert status == 6
+    if fmt == "json":
+        error = json.loads(out.getvalue())["error"]
+        assert error["code"] == "TOKEN_REVOKED"
+        assert error["context"]["user"] == "ann"
+        assert error["context"]["seen"] == [{"value": "[REDACTED]"}]  # nested, too
+        assert error["suggestion"] == "replace [REDACTED] with a live token"
