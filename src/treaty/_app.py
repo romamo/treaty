@@ -4999,7 +4999,9 @@ class _Run:
             idempotency_key=idempotency_key,
             stdin_text=invocation.stdin_text,
             _stdin_lines=invocation.lines if command.stdin_records is None else None,
-            _stdin_records=None
+            _stdin_records=invocation.records
+            if invocation.records is not None
+            else None
             if command.stdin_records is None or invocation.lines is None
             else Records(invocation.lines, command.stdin_records, self._warn),
             _wire=self.wire,
@@ -8240,6 +8242,8 @@ class _Run:
             lines = self._lines(invocation, meta)
             if isinstance(lines, Envelope):
                 return lines
+            if command.batch and command.stdin_records is not None:
+                return self._records_ahead(command, invocation, lines, command.stdin_records, meta)
             return dataclasses.replace(invocation, lines=lines)
         try:
             payload = self._read_input(invocation.input_file, meta=meta)
@@ -8250,6 +8254,39 @@ class _Run:
         if isinstance(payload, Envelope):
             return payload
         return dataclasses.replace(invocation, stdin_text=payload)
+
+    def _records_ahead(
+        self,
+        command: Command,
+        invocation: Invocation,
+        lines: Lines,
+        spec: RecordSpec,
+        meta: Mapping[str, object] | None,
+    ) -> Invocation | Envelope:
+        """REQ-C-037's batch form: a ``stdin_records=`` command returning ``Batch[T]``
+        reads and builds every record before its handler runs, so a malformed one is a
+        phase 1 error naming its line (REQ-C-006) and no record is acted on"""
+        records = Records(lines, spec, self._warn)
+        started, meta = self.started, meta or {}
+        try:
+            # A writer that keeps the pipe open must still be able to cancel the read
+            with self.cancellation.armed():
+                records.read_ahead()
+        except ParseError as exc:
+            lines.close()
+            # A record's __post_init__ may quote a value: redacted as the args' errors are
+            values = {f.name: getattr(invocation.args, f.name, None) for f in command.fields}
+            return self.arg_error(ArgsRefused(exc, values), meta=meta)
+        except CliExit as exc:
+            lines.close()
+            return self._exit_envelope(command, invocation.args, exc, started, meta)
+        except UserCodeError as exc:
+            lines.close()
+            return self._crashed(command, invocation.args, exc.cause, started, meta)
+        except Cancelled as exc:
+            lines.close()
+            return self._cancelled(command.path, exc.signal, started, meta, handler_started=False)
+        return dataclasses.replace(invocation, lines=lines, records=records)
 
     def _lines(self, invocation: Invocation, meta: Mapping[str, object] | None) -> Lines | Envelope:
         """The input of a line-mode command, nothing read yet: ``input_lines`` of a JSON

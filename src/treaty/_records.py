@@ -22,18 +22,23 @@ Each record is checked as an exec line's argument values are, field by field aga
 dataclass's annotations, then built, so its ``__post_init__`` runs. A line that fails ends
 the run with ``RECORD_INVALID``, its 1-based number and the field in ``context``. Every
 failure here exits 1: the handler has started (REQ-F-002).
+
+A batch command (one returning ``Batch[T]``) reads its records ahead instead, before the
+handler runs (``Records.read_ahead``), so it acts on none when one is malformed: each
+malformed record is a ``ParseError``, exit 2 (REQ-C-037, REQ-C-006).
 """
 
 from __future__ import annotations
 
 import dataclasses
+import functools
 import typing
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 
 from ._adapters import OutputAdapters
-from ._errors import CliExit, ParseError, RegistrationError, SchemaError
+from ._errors import CliExit, ParseError, RegistrationError, SchemaError, UserCodeError, user_code
 from ._flags import apply_scalar
 from ._lines import Lines
 from ._parse import check_json_base
@@ -205,6 +210,11 @@ def _invalid(
     )
 
 
+def _refused(exc: CliExit) -> ParseError:
+    """A malformed record read ahead of the handler: phase 1, so ``ARG_ERROR``, exit 2"""
+    return ParseError(exc.message, context=exc.context, suggestion=exc.suggestion)
+
+
 class Records(Iterator[object]):
     """``ctx.stdin_records``: each record of the input, built as the handler iterates"""
 
@@ -216,17 +226,58 @@ class Records(Iterator[object]):
         self._ended = False
         self._events = 0
         """Stream events read, whose terminal envelope must follow"""
+        self._built: deque[object] | None = None
+        """Every record, built by ``read_ahead`` before the handler runs"""
 
     def __iter__(self) -> Records:
         return self
 
     def __next__(self) -> object:
+        if self._built is not None:
+            if not self._built:
+                raise StopIteration
+            return self._built.popleft()
+        line, value = self._next_value()
+        return self._spec.build(value, line)
+
+    def read_ahead(self) -> None:
+        """Read and build every record now, before the handler runs, which then iterates
+        them as before. Every malformed record joins one ``ParseError``; any other failure
+        of the input (``UPSTREAM_FAILED``, ``LINE_TOO_LARGE``, ...) raises its ``CliExit``,
+        and a record's ``__post_init__`` or a scalar's ``parse=`` that crashes raises
+        ``UserCodeError``"""
+        built: deque[object] = deque()
+        refused: list[ParseError] = []
+        while True:
+            try:
+                line, value = self._next_value()
+            except StopIteration:
+                break
+            except CliExit as exc:
+                if exc.code != RECORD_INVALID:
+                    raise
+                refused.append(_refused(exc))  # a line that is not JSON; the next may be
+                continue
+            try:
+                built.append(user_code(functools.partial(self._spec.build, value, line)))
+            except UserCodeError as exc:
+                cause = exc.cause
+                if not isinstance(cause, CliExit):
+                    raise
+                if cause.code != RECORD_INVALID:
+                    raise cause from None  # treaty.Exit from a __post_init__: the record's own
+                refused.append(_refused(cause))
+        if refused:
+            raise ParseError.combine(refused)
+        self._built = built
+
+    def _next_value(self) -> tuple[int, object]:
+        """The next record's line and JSON value, not built yet"""
         while not self._queue:
             if self._ended:
                 raise StopIteration
             self._read()
-        line, value = self._queue.popleft()
-        return self._spec.build(value, line)
+        return self._queue.popleft()
 
     def _read(self) -> None:
         """Queue the records of the next line, or end the input"""

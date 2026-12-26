@@ -157,7 +157,9 @@ class Ctx:
         exit 1 ``UPSTREAM_FAILED``, the upstream error in ``context.upstream``; a stream
         that stops before its terminal line with ``UPSTREAM_INCOMPLETE``; a record that
         fails ``T``'s fields with
-        ``RECORD_INVALID``, ``context.line`` and ``context.field`` naming it"""
+        ``RECORD_INVALID``, ``context.line`` and ``context.field`` naming it. A command
+        returning ``Batch[T]`` reads every record before its handler runs instead: a
+        malformed one exits 2 ``ARG_ERROR`` with nothing acted on (REQ-C-037)"""
         if self._stdin_records is None:
             raise RegistrationError("ctx.stdin_records needs stdin_records= on the command")
         return self._stdin_records

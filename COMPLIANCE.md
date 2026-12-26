@@ -46,14 +46,14 @@ Score weights: Done 1, Partial 0.5, Not started 0.
 |-------|------|------|---------|-------------|-------|
 | Level 1: agent-safe basics | 12 | 12 | 0 | 0 | **100%** |
 | Level 2: every P0 (includes Level 1) | 51 | 51 | 0 | 0 | **100%** |
-| Level 3: full spec | 168 | 160 | 3 | 5 | **96%** |
+| Level 3: full spec | 168 | 161 | 2 | 5 | **96%** |
 
 ## By tier
 
 | Scope | Size | Done | Partial | Not started | Score |
 |-------|------|------|---------|-------------|-------|
 | Framework-automatic (F) | 81 | 77 | 1 | 3 | **96%** |
-| Command contract (C) | 37 | 33 | 2 | 2 | **92%** |
+| Command contract (C) | 37 | 34 | 1 | 2 | **93%** |
 | Opt-in (O) | 50 | 50 | 0 | 0 | **100%** |
 
 ## Open mandatory requirements
@@ -188,7 +188,7 @@ open.
 | [REQ-C-034](../cli-agent-ergonomics/requirements/c-034-long-running-commands-report-progress.md) | Long-Running Commands Report Progress | P1 | 3 | Partial | `ctx.progress(message, done=, total=)` writes a progress line and feeds the heartbeat's status; no `unit`, `done` is not checked to never decrease, and nothing watches its interval, as no job runtime reads it |
 | [REQ-C-035](../cli-agent-ergonomics/requirements/c-035-resumable-commands-checkpoint-at-safe-points.md) | Resumable Commands Checkpoint at Safe Points | P2 | 3 | Not started | No `ctx.checkpoint` or `ctx.restore`; `resumable=True` resumes by step name with `--resume-from` (REQ-O-010) |
 | [REQ-C-036](../cli-agent-ergonomics/requirements/c-036-person-only-commands-declare-requires-person.md) | Person-Only Commands Declare requires_person | P1 | 3 | Done | `requires_person=True` (#424) implies `interactive=True` and `mcp=False` and allows `ctx.attest`, which asks only when stdin and stdout are terminals and `--non-interactive` is absent; no flag answers it, `--yes` included; off a terminal exit 4 `PERSON_REQUIRED`, `retryable: false`, a suggestion naming no flag; a wrong answer exit 4 `ATTESTATION_MISMATCH`. The manifest entry says `requires_person: true` and a manifest listing one is ManifestResponse 3.21 (#431, D-16); the description keeps `(a person runs this at a terminal)`. With `resumable=True` or `passthrough=True` it is a `RegistrationError` (D-15) |
-| [REQ-C-037](../cli-agent-ergonomics/requirements/c-037-item-wise-commands-accept-every-item-in-one-call.md) | Item-Wise Commands Accept Every Item in One Call | P1 | 3 | Partial | A `tuple[X, ...]` positional is the last one, `variadic: true` in the manifest, and takes every item in one process; a handler returning `treaty.Batch[T]` answers `summary` and `results[]` in the order given for one item or many, exit `0`, or `3` `PARTIAL_FAILURE` with each failed entry's `error`; a malformed item exits `2` in phase 1 with nothing done, `error.context` naming its `value`; `stdin_records=` declares `stdin` (`records`) and reads one record per line from stdin or `--input-file` into the same `results[]` (`tests/test_item_wise.py`). Gap: that batch form reads records as the handler goes, so a malformed record exits `1` `RECORD_INVALID` after the items before it were acted on, not `2` before any (REQ-C-006) |
+| [REQ-C-037](../cli-agent-ergonomics/requirements/c-037-item-wise-commands-accept-every-item-in-one-call.md) | Item-Wise Commands Accept Every Item in One Call | P1 | 3 | Done | A `tuple[X, ...]` positional is the last one, `variadic: true` in the manifest, and takes every item in one process; a handler returning `treaty.Batch[T]` answers `summary` and `results[]` in the order given for one item or many, exit `0`, or `3` `PARTIAL_FAILURE` with each failed entry's `error`; a malformed item exits `2` in phase 1 with nothing done, `error.context` naming its `value`; `stdin_records=` declares `stdin` (`records`) and reads one record per line from stdin or `--input-file` into the same `results[]`, every record read and checked before the handler runs, so a malformed one exits `2` `ARG_ERROR` with nothing done, `error.errors` naming each one's `line` and `field` (`tests/test_item_wise.py`) |
 
 ## Opt-in
 
