@@ -484,6 +484,40 @@ def test_a_bad_global_flag_answers_on_stderr_not_the_protocols_stdout(
         assert envelope["error"]["code"] == "ARG_ERROR"
 
 
+@pytest.mark.parametrize("form", ["json", "plain"])
+@pytest.mark.parametrize(
+    ("code", "env"),
+    [
+        ("CONFIG_INVALID", {}),  # a config layer that is no TOML
+        ("TRACE_ID_INVALID", {"TOOL_TRACE_ID": "a\x01b"}),
+    ],
+)
+def test_show_configs_error_answers_on_stderr_not_the_protocols_stdout(
+    tmp_path: Path, form: str, code: str, env: dict[str, str]
+) -> None:
+    """--show-config's error under mcp serve is mcp serve's failure: stdout stays the
+    protocol's, the error goes to stderr in the resolved format (#527, D-18)"""
+    import io
+
+    @dataclass(frozen=True)
+    class Region:
+        region: str = "eu"
+
+    app = App("servectl", version="1.0.0", settings=Region, mcp=McpServe(args=Startup))
+    config = tmp_path / "config.toml"
+    config.write_text("x = [[\n", encoding="utf-8")
+    out, err = io.StringIO(), io.StringIO()
+    argv = ["--format", form, "--show-config", "--config", str(config), "mcp", "serve"]
+    exit_code = app.run(argv, stdin=io.StringIO(), stdout=out, stderr=err, env=env)
+    assert exit_code == 2 and out.getvalue() == ""
+    if form == "plain":
+        assert not any(line.startswith("{") for line in err.getvalue().splitlines())
+        assert f"servectl: {code}: " in err.getvalue()
+    else:
+        envelope = json.loads(err.getvalue().strip().splitlines()[-1])
+        assert envelope["error"]["code"] == code
+
+
 def test_exec_and_app_call_refuse_it_before_setup_runs(project: Path) -> None:
     envelope = _servectl().call("mcp.serve", {"project": str(project)})
     assert envelope.error is not None
