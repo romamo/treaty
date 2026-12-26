@@ -1,0 +1,128 @@
+"""A record that fails to build never echoes its secret-named fields' values (#544)"""
+
+import io
+import json
+from dataclasses import dataclass
+
+import pytest
+
+from treaty import App, Batch, Ctx, Item, NoArgs, ParseError
+from treaty._values import InvalidValue
+
+SECRET = "tok-9f8e7d6c5b4a"
+
+
+@dataclass(frozen=True, slots=True)
+class Login:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        if self.user == "parse":
+            raise ParseError(
+                f"api_token {self.api_token!r} of {self.user} is revoked",
+                context={"field": "api_token", "value": self.api_token},
+                suggestion=f"replace {self.api_token} with a live token",
+            )
+        if self.user == "invalid":
+            raise InvalidValue(f"api_token {self.api_token} of {self.user} is revoked")
+
+
+@dataclass(frozen=True, slots=True)
+class ApiKey:
+    value: str
+
+
+def _parse_key(raw: str) -> ApiKey:
+    if raw.startswith("tok-"):
+        raise ValueError(f"no such key {raw}")
+    return ApiKey(raw)
+
+
+@dataclass(frozen=True, slots=True)
+class Keyed:
+    user: str
+    api_key: ApiKey
+
+
+@dataclass(frozen=True, slots=True)
+class Done:
+    effect: str
+
+
+def login_app() -> App:
+    app = App("logins", version="1.0.0")
+    app.scalar(ApiKey, parse=_parse_key)
+
+    @app.command("count", description="Count logins", danger_level="safe", exit_codes=(),
+                 stdin_records=Login)  # fmt: skip
+    def count(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        return {"count": sum(1 for _ in ctx.stdin_records)}
+
+    @app.command("revoke", description="Revoke logins", danger_level="mutating",
+                 exit_codes=(), stdin_records=Login)  # fmt: skip
+    def revoke(args: NoArgs, ctx: Ctx) -> Batch[Done]:
+        return Batch([Item(r.user, Done(effect="revoked")) for r in ctx.stdin_records])
+
+    @app.command("keys", description="Count keys", danger_level="safe", exit_codes=(),
+                 stdin_records=Keyed)  # fmt: skip
+    def keys(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        return {"count": sum(1 for _ in ctx.stdin_records)}
+
+    return app
+
+
+def run(argv: list[str], stdin: str, fmt: str) -> tuple[dict, str]:
+    out, err = io.StringIO(), io.StringIO()
+    login_app().run(
+        [*argv, "--format", fmt],
+        stdin=io.StringIO(stdin),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    text = out.getvalue() + err.getvalue()
+    envelope = json.loads(out.getvalue()) if fmt == "json" else {}
+    return envelope, text
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+@pytest.mark.parametrize(
+    ("command", "code"), [("count", "RECORD_INVALID"), ("revoke", "ARG_ERROR")]
+)
+@pytest.mark.parametrize("user", ["parse", "invalid"])
+def test_a_record_that_fails_to_build_redacts_its_secret_fields(
+    fmt: str, command: str, code: str, user: str
+) -> None:
+    # Lazy streaming (RECORD_INVALID) and a Batch's read-ahead (ARG_ERROR) alike
+    stdin = json.dumps({"user": user, "api_token": SECRET}) + "\n"
+    envelope, text = run([command], stdin, fmt)
+    assert SECRET not in text
+    assert "[REDACTED]" in text and f"of {user} is revoked" in text  # the rest stays
+    if fmt == "json":
+        assert envelope["error"]["code"] == code
+        assert SECRET not in json.dumps(envelope)
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_secret_scalar_whose_parser_echoes_the_value_is_redacted(fmt: str) -> None:
+    stdin = json.dumps({"user": "ann", "api_key": SECRET}) + "\n"
+    envelope, text = run(["keys"], stdin, fmt)
+    assert SECRET not in text
+    if fmt == "json":
+        assert envelope["error"]["code"] == "RECORD_INVALID"
+        assert envelope["error"]["context"]["field"] == "api_key"
+
+
+def test_a_short_secret_does_not_blank_unrelated_text() -> None:
+    # A one-letter token would replace every "e" in the message; it is left as it is
+    stdin = json.dumps({"user": "parse", "api_token": "e"}) + "\n"
+    envelope, _ = run(["count"], stdin, "json")
+    assert "of parse is revoked" in envelope["error"]["message"]
+
+
+def test_a_failing_record_without_secret_fields_keeps_its_message() -> None:
+    stdin = json.dumps({"user": "ann"}) + "\n"
+    envelope, _ = run(["count"], stdin, "json")
+    assert envelope["error"]["message"].startswith("Line 1 lacks api_token")
