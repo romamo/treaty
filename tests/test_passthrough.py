@@ -439,6 +439,8 @@ def test_a_signal_is_written_in_the_resolved_format(
         ("json", ["--format", "json", "--cwd", "/no/such/dir"], {}),
         ("json", ["--bogus"], {}),  # an unknown flag before the path (#528)
         ("plain", ["--format", "plain", "--bogus"], {}),
+        ("json", ["--max-output", "100", "--bogus"], {}),  # a bad value, then one (#534)
+        ("plain", ["--format", "plain", "--max-output", "100", "--bogus"], {}),
         ("json", ["--project", "/tmp"], {}),  # its value is no command word
         ("plain", ["--format", "plain", "--project", "/tmp"], {}),
     ],
@@ -516,6 +518,7 @@ def test_an_unserved_schema_version_is_written_on_stderr() -> None:
         ["--format", "yaml", "version"],
         ["--max-output", "ingest", "version"],  # a flag's value is no command word
         ["--bogus", "version"],  # a misplaced flag of a command that keeps stdout (#528)
+        ["--max-output", "100", "--bogus", "version"],  # #534
     ],
 )
 def test_a_bad_global_flag_of_another_command_stays_on_stdout(argv: list[str]) -> None:
