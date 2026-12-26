@@ -5844,7 +5844,7 @@ class _Run:
         except ArgsCrashed as exc:
             return self.args_crashed(command, exc, meta=meta)
         if invocation.validate_only:
-            return self.validated(meta)
+            return self._validated_input(command, invocation, meta)
         if command.auth is not None:
             token = self._login_token(command, invocation, meta)
             if isinstance(token, Envelope):
@@ -5889,6 +5889,21 @@ class _Run:
         """``--validate-only`` (REQ-O-009): phase 1 passed, so the command would run; the
         credential gate, the idempotency store, and the handler never do"""
         return self._envelope(0, meta={**(meta or {}), "validation_only": True})
+
+    def _validated_input(
+        self, command: Command, invocation: Invocation, meta: Mapping[str, object] | None
+    ) -> Envelope:
+        """``--validate-only`` on a command: a batch's ``stdin_records=`` are read and
+        checked as a real run reads them before its handler (REQ-C-037), so a malformed
+        record fails here too; no other input is read"""
+        if not (command.batch and command.stdin_records is not None):
+            return self.validated(meta)
+        given = self._with_input(command, invocation, meta)
+        if isinstance(given, Envelope):
+            return given
+        if given.lines is not None:
+            given.lines.close()
+        return self.validated(meta)
 
     def _deprecations(self, command: Command, invocation: Invocation) -> None:
         """REQ-F-075: a deprecated command, a deprecated flag the caller passed, or a
