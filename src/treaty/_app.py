@@ -270,6 +270,7 @@ from ._protect import (
 )
 from ._records import COUNT_KEY, ITEMS_EMITTED_KEY, SEQ_KEY, SUMMARY_KEY, Records, RecordSpec
 from ._redact import (
+    MIN_REDACTED,
     NAME_CONTEXT,
     OMITTED,
     REDACTED,
@@ -3068,9 +3069,6 @@ _UNREAD_LINE = frozenset({"DISPATCH_PARSE_ERROR", "INVALID_JSON"})
 
 # ErrorDetail.code in response-envelope.json
 _ERROR_CODE = re.compile(r"[A-Z][A-Z0-9_]+")
-
-# Shorter values would redact every digit or letter they share with a traceback
-MIN_REDACTED = 4
 
 
 _tracing = threading.local()
