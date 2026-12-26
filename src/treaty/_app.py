@@ -237,6 +237,7 @@ from ._parse import (
     known_flags,
     misplaced_flag_target,
     parse_command_args,
+    path_split,
     path_words,
     resolve_path,
     split_globals,
@@ -2170,8 +2171,15 @@ class App:
         """Whether ``argv`` names a command whose stdout a protocol (``mcp serve``) or a
         passthrough command's tool owns, read from its path words before the globals
         are bound: a global option's value is skipped as ``split_globals`` takes it, so
-        it is never read as a command word (#511)"""
-        return self._owns_stdout(resolve_path(path_words(argv), self._commands).path)
+        it is never read as a command word (#511). Where an unknown flag ends the path
+        words, the command the words after it name, as the misplaced-flag error names it,
+        is the owner, so every early refusal reads one (#528, #534)"""
+        words, end = path_split(argv)
+        route = resolve_path(words, self._commands)
+        if route.path is None and not route.tokens and end < len(argv) and argv[end] != "--":
+            after = Route(path=None, prefix=route.prefix, tokens=tuple(argv[end:]))
+            return self._owns_stdout(misplaced_flag_target(after, self._commands))
+        return self._owns_stdout(route.path)
 
     def _owns_stdout(self, path: CommandPath | None) -> bool:
         """Whether a protocol (``mcp serve``) or a passthrough command's tool owns the
@@ -2695,9 +2703,8 @@ class App:
             # otherwise answer with exit 0 about the enclosing group
             if route.tokens[0].startswith("-") and format_hint(route.tokens[0]) is None:
                 # The command the flag was meant for, which the error names, decides
-                # whose stdout it is: path_words stops at an unknown flag (#528)
-                meant = misplaced_flag_target(route, self._commands)
-                run.delegating = owned or self._owns_stdout(meant)
+                # whose stdout it is, as _stdout_owned read it (#528, #534)
+                run.delegating = owned
                 return run.emit(mode, run.arg_error(self._misplaced_flag(route)))
             run.delegating = owned
             typed = without_value(route.tokens[0])
