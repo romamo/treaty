@@ -288,7 +288,12 @@ redacted and tokens masked; a stream that stops before its terminal envelope (th
 was killed) with `UPSTREAM_INCOMPLETE`, so a failed upstream never reads as a short input.
 Each record is checked field by field, as an argument payload is, and built, so its
 `__post_init__` runs; a line that fails exits `1` with `RECORD_INVALID` and
-`error.context.line` and `error.context.field`. Keys a record has no field for are refused:
+`error.context.line` and `error.context.field`. A command returning `Batch[T]` reads and
+checks every record before its handler runs instead, so it acts on none when one is
+malformed: the run exits `2` with `ARG_ERROR`, each malformed record in `error.errors` with
+its `line` and `field` (REQ-C-037), and an upstream failure exits `1` with nothing done.
+That holds the batch's records in memory; a streaming command keeps reading them one at a
+time. Keys a record has no field for are refused:
 `--fields` on the producer keeps only the ones it needs. An upstream response that was one
 page of more, or had fields cut to fit its output cap, adds an `UPSTREAM_TRUNCATED` warning.
 `--schema` gives the record type as `stdin_records_schema`, to match against a producer's

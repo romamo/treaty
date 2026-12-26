@@ -14,7 +14,7 @@ from dataclasses import MISSING, dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from ._command import ARGV_KEY, Command, OptionPlacement
 from ._declare import shell_safe
@@ -78,6 +78,9 @@ from ._verbosity import (
     short_verbosity,
 )
 
+if TYPE_CHECKING:
+    from ._records import Records
+
 _NO_SOURCES: Mapping[str, str] = MappingProxyType({})
 _NO_BOUND: Mapping[str, object] = MappingProxyType({})
 
@@ -115,6 +118,8 @@ class Invocation:
     """``input_lines`` of a line-mode command's JSON payload, in place of stdin"""
     lines: Lines | None = None
     """The input of a line-mode command, read as its handler iterates"""
+    records: Records | None = None
+    """The records of a batch ``stdin_records=`` command, read before its handler runs"""
     output: Path | None = None
     """``--output`` of an ``output_file`` command: where the rendered ``data`` goes"""
     headless: bool = False
