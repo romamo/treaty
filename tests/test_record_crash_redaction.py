@@ -86,6 +86,23 @@ def test_a_crashing_record_redacts_its_secret_fields(fmt: str, command: str) -> 
     assert "raised ValueError: token [REDACTED] of ann too short" in answer  # the rest stays
 
 
+@pytest.mark.parametrize("command", ["count", "revoke"])
+def test_a_crashing_record_redacts_its_secret_fields_from_the_traceback(command: str) -> None:
+    # As a secret argument's value is: stderr holds the traceback whatever the format
+    err = io.StringIO()
+    login_app().run(
+        [command, "--format", "json"],
+        stdin=io.StringIO(json.dumps({"user": "ann", "api_token": SECRET}) + "\n"),
+        stdout=io.StringIO(),
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    assert "Traceback" in err.getvalue()
+    assert SECRET not in err.getvalue()
+    assert "ValueError: token [REDACTED] of ann too short" in err.getvalue()
+
+
 def test_a_short_secret_does_not_blank_unrelated_text() -> None:
     # A one-letter token would replace every "o" in the message; it is left as it is
     answer = crashed(["count"], {"user": "ann", "api_token": "o"}, "json")

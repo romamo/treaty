@@ -4531,7 +4531,7 @@ class _Run:
         """The values of a provided tool call's secret properties (#240)"""
         self.record_secrets: set[str] = set()
         """Spellings of the secret-named fields of each ``stdin_records=`` record whose
-        ``__post_init__`` crashed, redacted from ``HANDLER_CRASHED`` (#549)"""
+        ``__post_init__`` crashed, redacted from ``HANDLER_CRASHED`` and its traceback (#549)"""
         self.provided_call: tuple[str, Mapping[str, object], bool] | None = None
         """The tool name and arguments of a provided MCP tool's call (#240), which its
         audit entry lists in place of the synthetic command's empty arguments"""
@@ -7539,22 +7539,20 @@ class _Run:
         meta: Mapping[str, object],
     ) -> Envelope:
         """A handler bug: the traceback goes to stderr and the envelope names the exception,
-        so every exit still carries an envelope. Secret argument values are redacted, and in
-        the envelope the secret fields of a record whose ``__post_init__`` crashed (#549).
+        so every exit still carries an envelope. Secret argument values are redacted in both,
+        and so are the secret fields of a record whose ``__post_init__`` crashed (#549).
         ``sys.exit()`` counts: a handler ends a run by returning or raising ``Exit``."""
-        secrets = self._secret_spellings(command, args)
-        redact = replacer(secrets)
+        redact = replacer(self._secret_spellings(command, args) | self.record_secrets)
         if self.trace_id is not None:
             self.err.write(f"{self.app.name}: {command.path} crashed{self._trace_suffix()}\n")
         self.err.write(_traceback(exc, redact))
-        said = replacer(secrets | self.record_secrets) if self.record_secrets else redact
         entry = self.app.exits.framework(FrameworkCode.GENERAL_ERROR)
         return self._envelope(
             entry.code.value,
             error=ErrorDetail(
                 code="HANDLER_CRASHED",
-                message=said(
-                    f"Command {command.path} raised {type(exc).__name__}: {_said(exc, said)}"
+                message=redact(
+                    f"Command {command.path} raised {type(exc).__name__}: {_said(exc, redact)}"
                 ),
                 retryable=False,
                 context={"command": command.path.value, "exception": type(exc).__qualname__},
