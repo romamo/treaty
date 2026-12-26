@@ -121,7 +121,9 @@ description spell the rule the same way.
 
 `--validate-only` on any command runs phase 1 and stops: exit `0` with `data: null` and
 `meta.validation_only: true`, or exit `2` listing every error. The credential gate, the
-idempotency store, and the handler never run.
+idempotency store, and the handler never run. A `stdin_records=` command returning
+`Batch[T]` reads and checks its records too, as a real run does before its handler, so a
+malformed one exits `2` naming its line; no other command reads its input.
 
 An identifier field declares its shape: `Flag(pattern_type="alphanumeric_id")` (or `uuid`,
 `semver`, `url`) without registering a scalar, or `pattern="[a-z0-9-]{3,64}"`; the error
