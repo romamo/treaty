@@ -140,3 +140,77 @@ def test_multi_value_items_come_one_per_stdin_line_or_from_input_file(tmp_path: 
         assert code == 0 and acted == ["/notes/a.md", "/notes/b.md"], argv
         assert envelope["data"]["summary"] == {"total": 2, "succeeded": 2, "failed": 0}
         assert [r["id"] for r in envelope["data"]["results"]] == acted
+
+
+def moves(*records: dict[str, object]) -> str:
+    return "".join(json.dumps(r) + "\n" for r in records)
+
+
+A = {"source": "/notes/a.md", "target": "/old/a.md"}
+B = {"source": "/notes/b.md", "target": "/old/b.md"}
+
+
+def test_a_malformed_record_exits_2_naming_it_before_any_record_is_acted_on(
+    tmp_path: Path,
+) -> None:
+    # REQ-C-037, REQ-C-006: stdin, --input-file and an exec line's input_lines alike (#526)
+    lines = moves(A, B, {"source": "/notes/c.md"})
+    plan = tmp_path / "moves.jsonl"
+    plan.write_text(lines, encoding="utf-8")
+    exec_line = json.dumps({"_cmd": "move", "input_lines": lines.splitlines()}) + "\n"
+    for argv, stdin in (
+        (["move"], lines),
+        (["move", "--input-file", str(plan)], None),
+        (["exec"], exec_line),
+    ):
+        acted: list[str] = []
+        code, envelope = run(notes_app(acted), argv, stdin)
+        assert acted == [] and envelope["meta"]["exit_code"] == 2, argv
+        assert code == (1 if argv == ["exec"] else 2)  # a plan with a failed line exits 1
+        error = envelope["error"]
+        assert error["code"] == "ARG_ERROR" and error["phase"] == "validation"
+        assert error["context"] == {"line": 3, "field": "target"}
+        assert error["message"] == "Line 3 lacks target."
+
+
+def test_every_malformed_record_of_a_batch_is_listed_at_once() -> None:
+    acted: list[str] = []
+    lines = moves({"source": 3, "target": "/old/x.md"}, A) + "{not json\n"
+    code, envelope = run(notes_app(acted), ["move"], lines)
+    assert code == 2 and acted == []
+    errors = envelope["error"]["errors"]
+    assert [e["context"] for e in errors] == [{"line": 1, "field": "source"}, {"line": 3}]
+
+
+def test_an_upstream_failure_in_a_batch_acts_on_no_record() -> None:
+    failed = {"ok": False, "data": None, "warnings": [], "meta": {"exit_code": 4},
+              "error": {"code": "FEED_GONE", "message": "gone"}}  # fmt: skip
+    acted: list[str] = []
+    code, envelope = run(notes_app(acted), ["move"], moves(A, B, failed))
+    assert code == 1 and acted == []
+    assert envelope["error"]["code"] == "UPSTREAM_FAILED"
+
+
+@dataclass(frozen=True, slots=True)
+class Fragile:
+    source: str
+
+    def __post_init__(self) -> None:
+        if self.source == "/notes/bug.md":
+            raise RuntimeError("a bug in the record type")
+
+
+def test_a_record_type_that_crashes_is_reported_before_any_record_is_acted_on() -> None:
+    app = App("fragile", version="1.0.0")
+    acted: list[str] = []
+
+    @app.command("touch", description="Touch notes", danger_level="mutating", exit_codes=(),
+                 stdin_records=Fragile)  # fmt: skip
+    def touch(args: NoArgs, ctx: Ctx) -> Batch[Moved]:
+        acted.extend(r.source for r in ctx.stdin_records)
+        return Batch([])
+
+    stdin = moves({"source": "/notes/a.md"}, {"source": "/notes/bug.md"})
+    code, envelope = run(app, ["touch"], stdin)
+    assert code == 1 and acted == []
+    assert envelope["error"]["code"] == "HANDLER_CRASHED"
