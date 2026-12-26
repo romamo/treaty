@@ -242,6 +242,7 @@ from ._parse import (
     resolve_path,
     split_globals,
     strict_argv,
+    without_globals,
     without_value,
 )
 from ._paths import rebase_suggestions
@@ -2173,11 +2174,13 @@ class App:
         are bound: a global option's value is skipped as ``split_globals`` takes it, so
         it is never read as a command word (#511). Where an unknown flag ends the path
         words, the command the words after it name, as the misplaced-flag error names it,
-        is the owner, so every early refusal reads one (#528, #534)"""
+        is the owner, so every early refusal reads one (#528, #534); a global option
+        after it, and its value, are no command words there either"""
         words, end = path_split(argv)
         route = resolve_path(words, self._commands)
         if route.path is None and not route.tokens and end < len(argv) and argv[end] != "--":
-            after = Route(path=None, prefix=route.prefix, tokens=tuple(argv[end:]))
+            tokens = tuple(without_globals(argv[end:]))
+            after = Route(path=None, prefix=route.prefix, tokens=tokens)
             return self._owns_stdout(misplaced_flag_target(after, self._commands))
         return self._owns_stdout(route.path)
 

@@ -446,6 +446,22 @@ def path_split(argv: list[str]) -> tuple[list[str], int]:
     return words, i
 
 
+def without_globals(argv: list[str]) -> list[str]:
+    """``argv`` without its global options and their values, up to ``--``, as
+    ``split_globals`` leaves its rest, read without validating a value"""
+    rest: list[str] = []
+    i = 0
+    while i < len(argv) and argv[i] != "--":
+        tok = argv[i]
+        if _global(tok):
+            name, eq, _ = tok[2:].partition("=")
+            i += 2 if tok.startswith("--") and not eq and name in VALUED_GLOBALS else 1
+            continue
+        rest.append(tok)
+        i += 1
+    return [*rest, *argv[i:]]
+
+
 def bind_values(argv: list[str], known: Mapping[CommandPath, Command]) -> list[str]:
     """``--flag -h`` as ``--flag=-h`` when the command's own ``--flag`` takes a value, so
     ``split_globals`` reads the value as the flag's, not as ``--help`` (REQ-F-079); a short
