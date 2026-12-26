@@ -504,6 +504,31 @@ def test_show_configs_error_of_another_command_stays_on_stdout(tmp_path: Path) -
     assert json.loads(ran.stdout)["error"]["code"] == "CONFIG_INVALID"
 
 
+@pytest.mark.parametrize("form", ["json", "plain"])
+@pytest.mark.parametrize("flag", ["--schema", "--output-schema"])
+def test_a_schemas_bad_audit_log_error_is_written_on_stderr(form: str, flag: str) -> None:
+    """--schema's success may stay on stdout; its error over a bad <APP>_AUDIT_LOG is
+    the tool's command's failure, so it goes to stderr (#538, D-18)"""
+    argv = ["--format", form, flag, "ingest", "x"]
+    ran = run(argv, env={"LEDGER_AUDIT_LOG": "true"})
+    assert ran.code == 2 and ran.stdout == ""
+    _answers_in(form, ran.stderr, "INVALID_AUDIT_LOG_SETTING")
+
+
+@pytest.mark.parametrize("flag", ["--schema", "--output-schema"])
+def test_a_schemas_bad_audit_log_error_of_another_command_stays_on_stdout(flag: str) -> None:
+    ran = run([flag, "version"], env={"LEDGER_AUDIT_LOG": "true"})
+    assert ran.code == 2 and ran.stderr == ""
+    assert json.loads(ran.stdout)["error"]["code"] == "INVALID_AUDIT_LOG_SETTING"
+
+
+@pytest.mark.parametrize("flag", ["--schema", "--output-schema"])
+def test_a_schemas_success_stays_on_stdout(flag: str) -> None:
+    ran = run(["--format", "json", flag, "ingest", "x"], env={"LEDGER_AUDIT_LOG": "0"})
+    assert ran.code == 0 and ran.stdout != ""
+    json.loads(ran.stdout)
+
+
 def test_an_unserved_schema_version_is_written_on_stderr() -> None:
     ran = run(["--format", "json", "--schema-version", "99", "ingest", "echo"])
     assert ran.code == 2 and ran.stdout == ""

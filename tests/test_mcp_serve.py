@@ -518,6 +518,40 @@ def test_show_configs_error_answers_on_stderr_not_the_protocols_stdout(
         assert envelope["error"]["code"] == code
 
 
+@pytest.mark.parametrize("form", ["json", "plain"])
+@pytest.mark.parametrize("flag", ["--schema", "--output-schema"])
+def test_a_schemas_bad_audit_log_error_answers_on_stderr_not_the_protocols_stdout(
+    form: str, flag: str
+) -> None:
+    """--schema's error over a bad <APP>_AUDIT_LOG under mcp serve is mcp serve's
+    failure: stdout stays the protocol's, the error goes to stderr (#538, D-18)"""
+    import io
+
+    out, err = io.StringIO(), io.StringIO()
+    argv = ["--format", form, flag, "mcp", "serve"]
+    env = {"SERVECTL_AUDIT_LOG": "true"}
+    code = _servectl().run(argv, stdin=io.StringIO(), stdout=out, stderr=err, env=env)
+    assert code == 2 and out.getvalue() == ""
+    if form == "plain":
+        assert not any(line.startswith("{") for line in err.getvalue().splitlines())
+        assert "servectl: INVALID_AUDIT_LOG_SETTING: " in err.getvalue()
+    else:
+        envelope = json.loads(err.getvalue().strip().splitlines()[-1])
+        assert envelope["error"]["code"] == "INVALID_AUDIT_LOG_SETTING"
+
+
+@pytest.mark.parametrize("flag", ["--schema", "--output-schema"])
+def test_a_schemas_success_under_mcp_serve_stays_on_stdout(flag: str) -> None:
+    import io
+
+    out, err = io.StringIO(), io.StringIO()
+    argv = ["--format", "json", flag, "mcp", "serve"]
+    env = {"SERVECTL_AUDIT_LOG": "0"}
+    code = _servectl().run(argv, stdin=io.StringIO(), stdout=out, stderr=err, env=env)
+    assert code == 0
+    json.loads(out.getvalue())
+
+
 def test_exec_and_app_call_refuse_it_before_setup_runs(project: Path) -> None:
     envelope = _servectl().call("mcp.serve", {"project": str(project)})
     assert envelope.error is not None
