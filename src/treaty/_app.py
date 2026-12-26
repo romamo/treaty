@@ -2727,7 +2727,9 @@ class App:
                 return run.emit(mode, run.arg_error(exc, meta=_mode_meta(command)))
         schema_flag = globals_.output_schema or globals_.schema
         if schema_flag and config_error is not None and _audit_setting(config_error):
-            # REQ-O-030: only --help and --version answer over a bad <APP>_AUDIT_LOG
+            # REQ-O-030: only --help and --version answer over a bad <APP>_AUDIT_LOG. Its
+            # success stays on stdout; its error is the command's failure (#538)
+            run.delegating = owned
             return run.emit(mode, run.arg_error(config_error))
         if globals_.output_schema:
             return run.output_schema(mode, command, pinned)
