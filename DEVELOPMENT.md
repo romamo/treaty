@@ -36,3 +36,4 @@ The settled decisions in `DECISIONS.md` refine the rules above; where they diffe
 
 - **Broad catches around user code** (D-2): `except Exception` or `BaseException` appears only around user code (the handler, `__post_init__`, a scalar's `parse=` or `serialize=`, renderers, hooks) or to re-raise on another thread, each marked `# noqa: BLE001 - <reason>`; everywhere else, fail fast with specific exception types
 - **Python 3.14 is the floor** (D-3): `requires-python` stays `>=3.14`; the latest-Python rule above doesn't raise it
+- **One hook, no other monkeypatching** (D-21): while a handler runs, treaty may set `warnings.showwarning` to report a forgotten `await` as `UNAWAITED_COROUTINE`, and puts the previous hook back after; no other global is replaced at runtime, in `src` or tests

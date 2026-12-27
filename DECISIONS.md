@@ -171,3 +171,11 @@ entry that supersedes it, never by editing an old one.
 - Why: Every one of treaty's own built-in commands, and most handlers in apps, are plain def, so a registration warning or refusal would break or flood every app after 1.0; the harm REQ-F-049 guards against, work that never ran behind an ok: true, happens in both kinds of handler alike (a forgotten await answered ok: true in each on b60069c), so refusing def handlers would not prevent it
 - Applies to: src/treaty/_command.py, src/treaty/_app.py, src/treaty/_aio.py, handlers, async def, REQ-F-049, COMPLIANCE.md
 - Enforced by: review
+
+## D-21: treaty may hook warnings.showwarning while a handler runs, and nothing else
+
+- Decided: 2026-12-27, in romamo/treaty#525
+- Rule: The one exception to DEVELOPMENT.md's No monkeypatching rule: while at least one run is inside its handler call, treaty may set the documented warnings.showwarning hook process-wide to see Python's coroutine-never-awaited RuntimeWarning and report it as UNAWAITED_COROUTINE (romamo/treaty#507), passing every warning on to the hook it replaced and restoring that hook when the last run leaves. No other global attribute is replaced at runtime, in src or tests, and the warning filters are never swapped
+- Why: Python reports a forgotten await only through that warning as the coroutine is freed, and without context-aware warnings (the default 3.14 build) the documented hook is the only way to see it without swapping the process-wide filters; the cost, accepted on #525, is the detection gaps listed in docs/reference.md and Python's tracemalloc hint lines missing on stderr during a run
+- Applies to: src/treaty/_unawaited.py, src/treaty/_app.py, warnings.showwarning, UNAWAITED_COROUTINE, REQ-F-049, monkeypatching
+- Enforced by: review; tests/test_unawaited_coroutine.py
