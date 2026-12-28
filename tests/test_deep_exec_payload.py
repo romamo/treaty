@@ -1,6 +1,5 @@
-"""An exec line whose payload nests a list 5,000 deep still writes its envelope (#588):
-the search for secret values stops at the envelope's depth limit, and a secret within
-it is still learned and redacted."""
+"""An exec line whose payload nests a list 5,000 deep still writes its envelope (#588),
+and the search for secret values still learns a secret at any depth."""
 
 import io
 import json
@@ -65,3 +64,29 @@ def test_a_5000_deep_exec_payload_writes_its_envelope_with_the_secret_redacted()
     # The fallback gets the payload as sent, nesting and all
     (payload,) = echo.payloads
     assert nesting(payload["deep"]) == DEPTH
+
+
+def dig(value: object) -> object:
+    while isinstance(value, list):
+        value = value[0]
+    assert isinstance(value, Mapping)
+    return value["token"]
+
+
+def test_a_secret_past_the_depth_limit_is_still_redacted() -> None:
+    """A command's data and an error's message are never cut, so a token deeper than 32
+    that the fallback echoes there must be learned too"""
+    deep: object = {"token": WORD}
+    for _ in range(40):
+        deep = [deep]
+    out = io.StringIO()
+    App("bean", version="1.0.0", exec_fallback=lambda cmd, p: {"echo": dig(p["deep"])}).run(
+        ["exec"],
+        stdin=io.StringIO(json.dumps({"_cmd": "old", "deep": deep}) + "\n"),
+        stdout=out,
+        stderr=io.StringIO(),
+        env={},
+        isatty=False,
+    )
+    assert WORD not in out.getvalue()
+    assert json.loads(out.getvalue())["data"] == {"echo": "[REDACTED]"}
