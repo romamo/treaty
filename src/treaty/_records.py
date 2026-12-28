@@ -21,8 +21,9 @@ run for short valid input:
 Each record is checked as an exec line's argument values are, field by field against the
 dataclass's annotations, then built, so its ``__post_init__`` runs. A line that fails ends
 the run with ``RECORD_INVALID``, its 1-based number and the field in ``context``; the
-values of its secret-named fields are ``[REDACTED]`` there (#544). Every failure here
-exits 1: the handler has started (REQ-F-002).
+values of its secret-named fields are ``[REDACTED]`` there (#544), as they are in a
+``treaty.Exit`` its ``__post_init__`` raises, whose code and exit status stay (#547).
+Every other failure here exits 1: the handler has started (REQ-F-002).
 
 A batch command (one returning ``Batch[T]``) reads its records ahead instead, before the
 handler runs (``Records.read_ahead``), so it acts on none when one is malformed: each
@@ -131,20 +132,23 @@ class RecordSpec:
 
     def build(self, value: object, line: int) -> object:
         """One record from a JSON value, or ``RECORD_INVALID`` naming the line and field,
-        its secret-named fields' values written as ``[REDACTED]`` (#544)"""
+        its secret-named fields' values written as ``[REDACTED]`` (#544), as they are in a
+        ``treaty.Exit`` its ``__post_init__`` raises (#547)"""
         if not isinstance(value, dict):
             raise _invalid(line, None, f"line {line} is a JSON {_kind(value)}, not an object")
         values: dict[str, object] = {}
         try:
             return self._build(value, values, line)
         except CliExit as exc:
-            if exc.code == RECORD_INVALID:
-                self._scrub(exc, value, values)
+            # RECORD_INVALID, or a treaty.Exit its __post_init__ raised, whose code and exit
+            # status stay the author's (#547)
+            self._scrub(exc, value, values)
             raise
 
     def _scrub(self, exc: CliExit, raw: dict[str, object], built: dict[str, object]) -> None:
-        """Replace in ``exc`` every spelling of the record's secret-named fields' values,
-        as the input gave them and as they were built (a scalar's ``parse=`` result)"""
+        """Replace in ``exc``'s message, suggestion and context every spelling of the
+        record's secret-named fields' values, as the input gave them and as they were built
+        (a scalar's ``parse=`` result)"""
         spellings: set[str] = set()
         for f in self.fields:
             if f.secret:
@@ -155,6 +159,7 @@ class RecordSpec:
             return
         redact = replacer(spellings | line_fragments(spellings, MIN_REDACTED))
         exc.message = redact(exc.message)
+        exc.args = (exc.message,)  # str(exc), as a traceback writes it
         if exc.suggestion is not None:
             exc.suggestion = redact(exc.suggestion)
         exc.context = scrub_fields(exc.context, redact)
@@ -320,7 +325,8 @@ class Records(Iterator[object]):
                 if not isinstance(cause, CliExit):
                     raise
                 if cause.code != RECORD_INVALID:
-                    raise cause from None  # treaty.Exit from a __post_init__: the record's own
+                    # treaty.Exit from a __post_init__: the record's own, redacted by build
+                    raise cause from None
                 refused.append(_refused(cause))
         if refused:
             raise ParseError.combine(refused)
