@@ -274,10 +274,10 @@ def test_a_mistyped_bool_secret_does_not_redact_every_true(fmt: str) -> None:
     assert "dry run is True" in err.getvalue()
 
 
-@pytest.mark.parametrize("token", [[None], {"a": None}])
+@pytest.mark.parametrize("token", [[None], {"a": None}, [True], [[True]], [False, None]])
 def test_a_null_inside_a_mistyped_secret_does_not_redact_every_none(token: object) -> None:
     # A null item of a secret field's array or mapping is no secret either, as a null
-    # value is none (#569)
+    # value is none, nor is an array of nothing else and booleans, at any depth (#569)
     app = App("flags", version="1.0.0")
 
     @app.command("scan", description="Scan logins", danger_level="safe",
@@ -287,7 +287,7 @@ def test_a_null_inside_a_mistyped_secret_does_not_redact_every_none(token: objec
             next(ctx.stdin_records)
         except CliExit as exc:
             ctx.log(f"skipped: {exc.message}")
-        ctx.log("previous run is None")
+        ctx.log("previous run is None, [None], [True] [[True]] [False, None]")
         return {"count": 0}
 
     err = io.StringIO()
@@ -301,7 +301,7 @@ def test_a_null_inside_a_mistyped_secret_does_not_redact_every_none(token: objec
     )
     assert code == 0
     assert "skipped: line 1: 'api_token' expects a string" in err.getvalue()
-    assert "previous run is None" in err.getvalue()
+    assert "previous run is None, [None], [True] [[True]] [False, None]" in err.getvalue()
 
 
 def test_a_redactor_made_before_a_record_fails_redacts_its_secrets_after() -> None:

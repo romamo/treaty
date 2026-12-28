@@ -249,8 +249,8 @@ def _spellings(value: object) -> set[str]:
     """Every spelling of a secret field's value a message may quote, at least
     ``MIN_REDACTED`` long: its ``str`` and ``repr``, the escaped forms ``repr`` and JSON put
     in a message, and those of each item of an array or mapping, one secret each. A boolean
-    or null has none, an item's too: a mistyped ``true`` is no secret, and its ``True``
-    would blank every later ``True`` the run writes (#569)"""
+    or null has none, an item's too, nor an array of only those: a mistyped ``true`` is no
+    secret, and its ``True`` would blank every later ``True`` the run writes (#569)"""
     if value is None:
         return set()
     values = [value]
@@ -260,12 +260,21 @@ def _spellings(value: object) -> set[str]:
         values += value
     spellings: set[str] = set()
     for one in values:
-        if one is None or isinstance(one, bool):  # before any int handling: bool is an int
+        if _no_secret(one):
             continue
         for form in (str(one), repr(one)):
             if len(form) >= MIN_REDACTED:
                 spellings |= {form, repr(form)[1:-1], json.dumps(form)[1:-1]}
     return spellings
+
+
+def _no_secret(value: object) -> bool:
+    """Whether ``value`` is a boolean, a null, or an array of only those at any depth, such
+    as ``[[true]]``: no secret, whose spelling would blank that text in the whole run. The
+    check comes before any number handling, as ``bool`` is an ``int``"""
+    if isinstance(value, (list, tuple)):
+        return all(_no_secret(one) for one in value)
+    return value is None or isinstance(value, bool)
 
 
 def _kind(value: object) -> str:
