@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from treaty import App, ParseError
+from treaty import App, Ctx, NoArgs, ParseError
 from treaty._envelope import json_safe
 from treaty._redact import redacted, scrub_fields
 
@@ -96,6 +96,23 @@ def test_a_real_key_spelled_as_a_suffixed_placeholder_drops_no_entry() -> None:
         "[UNPRINTABLE]#2": 2,
         "[UNPRINTABLE]#2#2": 3,
     }
+
+
+def test_an_unprintable_context_value_on_a_terminal_stderr_line_is_a_placeholder() -> None:
+    # A handler's ParseError keeps its raw context; the stderr lines print it
+    app = App("probe", version="1.0.0")
+
+    @app.command("fail", description="Fail", danger_level="safe", exit_codes=())
+    def fail(args: NoArgs, ctx: Ctx) -> dict[str, bool]:
+        raise ParseError("bad", context={"thing": Unprintable(), "rows": [{"k": Unprintable()}]})
+
+    err = io.StringIO()
+    code = app.run(
+        ["fail"], stdin=io.StringIO(), stdout=io.StringIO(), stderr=err, env={}, isatty=True
+    )
+    assert code == 1
+    assert "  thing: [UNPRINTABLE]\n" in err.getvalue()
+    assert '  rows: {"k": "[UNPRINTABLE]"}\n' in err.getvalue()
 
 
 def test_an_interrupt_from_str_still_propagates() -> None:
