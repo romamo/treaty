@@ -7497,9 +7497,13 @@ class _Run:
             result = user_code(lambda: fallback(cmd, payload), passing=_HANDLER_SIGNALS)
         except ParseError as exc:
             context = _fallback_context(exc.context, redact)
-            # A message that is not text passes through for arg_error to refuse (#617)
+            # A message or suggestion that is not text passes through for arg_error to
+            # refuse (#617, #620); text is redacted (#165)
             message = redact(exc.message) if isinstance(exc.message, str) else exc.message
-            refused = ParseError(message, context=context, suggestion=exc.suggestion, code=exc.code)
+            suggestion = exc.suggestion
+            if isinstance(suggestion, str):
+                suggestion = redact(suggestion)
+            refused = ParseError(message, context=context, suggestion=suggestion, code=exc.code)
             return self.arg_error(refused, started=started, meta=meta)
         except Cancelled as exc:
             return self._cancelled(request.path, exc.signal, started, meta)
