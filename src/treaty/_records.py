@@ -163,16 +163,22 @@ class RecordSpec:
         return spellings | line_fragments(spellings, MIN_REDACTED)
 
     def _scrub(self, exc: CliExit, spellings: set[str]) -> None:
-        """Replace in ``exc``'s message, suggestion and context every one of ``spellings``,
-        the record's secret-named fields' values"""
+        """Replace in ``exc``'s message, detail, suggestion, fix command, context and data
+        every one of ``spellings``, the record's secret-named fields' values (#547, #552)"""
         if not spellings:
             return
         redact = replacer(spellings)
         exc.message = redact(exc.message)
         exc.args = (exc.message,)  # str(exc), as a traceback writes it
+        if isinstance(exc.detail, str):
+            exc.detail = redact(exc.detail)
         if exc.suggestion is not None:
             exc.suggestion = redact(exc.suggestion)
+        if isinstance(exc.fix_command, str):
+            # Still the same command, its secret argument written [REDACTED]
+            exc.fix_command = redact(exc.fix_command)
         exc.context = scrub_fields(exc.context, redact)
+        exc.data = _redacted_data(exc.data, redact)
 
     def _build(
         self, value: dict[str, object], values: dict[str, object], line: int, crashed: set[str]
@@ -211,6 +217,31 @@ class RecordSpec:
             # sys.exit() there too, which is no Exception (#557)
             crashed.update(self._secret_spellings(value, values))
             raise
+
+
+def _redacted_data(value: object, redact: Callable[[str], str]) -> object:
+    """An Exit's ``data`` with ``redact`` applied to every string in it, mapping keys
+    included, through nested mappings, lists and tuples. Only strings change, to strings,
+    so its output shape stays: a number, or a dataclass and any other value, is left as it
+    is (a dataclass rebuilt would run its ``__post_init__`` again)"""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        shown: dict[object, object] = {}
+        for key, item in value.items():
+            new = redact(key) if isinstance(key, str) else key
+            if new in shown:  # two keys that redact alike both stay, as in a context
+                n = 2
+                while f"{new}#{n}" in shown:
+                    n += 1
+                new = f"{new}#{n}"
+            shown[new] = _redacted_data(item, redact)
+        return shown
+    if type(value) is list:
+        return [_redacted_data(item, redact) for item in value]
+    if type(value) is tuple:
+        return tuple(_redacted_data(item, redact) for item in value)
+    return value
 
 
 def _has_default(cls: type, name: str) -> bool:
