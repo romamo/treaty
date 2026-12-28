@@ -271,10 +271,20 @@ def _spellings(value: object) -> set[str]:
 def _no_secret(value: object) -> bool:
     """Whether ``value`` is a boolean, a null, or an array of only those at any depth, such
     as ``[[true]]``: no secret, whose spelling would blank that text in the whole run. The
-    check comes before any number handling, as ``bool`` is an ``int``"""
-    if isinstance(value, (list, tuple)):
-        return all(_no_secret(one) for one in value)
-    return value is None or isinstance(value, bool)
+    check comes before any number handling, as ``bool`` is an ``int``. It walks the array
+    without recursion, as ``json.loads`` takes one nested past the recursion limit, and each
+    array once, as a scalar's ``parse=`` may build one that holds itself"""
+    pending = [value]
+    seen: set[int] = set()
+    while pending:
+        one = pending.pop()
+        if isinstance(one, (list, tuple)):
+            if id(one) not in seen:
+                seen.add(id(one))
+                pending += one
+        elif one is not None and not isinstance(one, bool):
+            return False
+    return True
 
 
 def _kind(value: object) -> str:

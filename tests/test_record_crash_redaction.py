@@ -13,6 +13,7 @@ import pytest
 
 from treaty import App, Batch, CliExit, Ctx, Exit, Item, NoArgs
 from treaty._idempotency import IdempotencyKey, claim
+from treaty._records import _spellings
 from treaty._redact import growing_replacer
 
 SECRET = "tok-9f8e7d6c5b4a"
@@ -331,6 +332,13 @@ def test_a_deeply_nested_secret_value_fails_record_invalid(leaf: str) -> None:
     )
     assert code == 0, err.getvalue()
     assert "skipped: line 1: 'api_token' expects a string" in err.getvalue()
+
+
+def test_a_parsed_secret_array_holding_itself_is_walked_once() -> None:
+    # A scalar's parse= may build an array that holds itself; its spellings still end (#569)
+    looped: list[object] = [True]
+    looped.append(looped)
+    assert _spellings(looped) == set()
 
 
 def test_a_redactor_made_before_a_record_fails_redacts_its_secrets_after() -> None:
