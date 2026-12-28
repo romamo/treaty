@@ -217,6 +217,41 @@ def test_a_tuple_subclass_value_is_redacted() -> None:
         assert walk(clean) is clean  # nothing to hide: a scalar's serialize= still owns it
 
 
+class Misfielded(tuple[object, ...]):
+    """A tuple subclass whose ``_fields`` names fewer items than it holds"""
+
+    _fields = ("token",)
+
+
+class NamedFallback:
+    """An exec_fallback refusing with a namedtuple whose ``token`` field is no declared secret"""
+
+    def __call__(self, cmd: str, payload: Mapping[str, object]) -> object:
+        raise ParseError("bad", context={"p": Pair("hunter2", 1)})
+
+
+def test_a_namedtuple_field_named_like_a_secret_hides_its_value() -> None:
+    # A namedtuple's field is read under its name, as a mapping's value is under its key
+    # (#574); a plain tuple and any other tuple subclass keep their items unnamed
+    assert scrub_fields({"token": "hunter2"}) == {"token": "[REDACTED]"}
+    shown = scrub_fields({"p": Pair("hunter2", 1)})
+    assert shown == {"p": Pair("[REDACTED]", 1)} and type(shown["p"]) is Pair
+    assert scrub("", Pair("hunter2", 1)) == Pair("[REDACTED]", 1)
+    for unnamed in (("hunter2", 1), Two(("hunter2", 1)), Misfielded(("hunter2", 1))):
+        assert scrub_fields({"p": unnamed}) == {"p": unnamed}
+    out = io.StringIO()
+    App("bean", version="1.0.0", exec_fallback=NamedFallback()).run(
+        ["exec"],
+        stdin=io.StringIO(json.dumps({"_cmd": "old"}) + "\n"),
+        stdout=out,
+        stderr=io.StringIO(),
+        env={},
+        isatty=False,
+    )
+    assert "hunter2" not in out.getvalue()
+    assert json.loads(out.getvalue())["error"]["context"] == {"p": ["[REDACTED]", 1]}
+
+
 class PairFallback:
     """An exec_fallback refusing with a namedtuple that holds the secret in its context"""
 
