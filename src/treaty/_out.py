@@ -142,7 +142,9 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
     if inner is None:
         return False
     if instance:
-        items: Iterable[object] = (getattr(value, f.name) for f in dataclasses.fields(value))
+        # An init=False field not yet set has no value, so it holds none
+        fields = dataclasses.fields(value)
+        items: Iterable[object] = (getattr(value, f.name, None) for f in fields)
     elif isinstance(value, Mapping):
         if any(_key_holds_external(k) for k in value):
             return True

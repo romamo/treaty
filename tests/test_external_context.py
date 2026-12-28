@@ -7,7 +7,7 @@ import io
 import json
 import random
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from conftest import spec_validator
 
@@ -309,3 +309,23 @@ def test_holds_external_walks_a_dataclass_instance_not_a_dataclass_class() -> No
     assert holds_external({"v": Holder({"k": (External("x"),)})})
     assert not holds_external({"v": Holder("plain"), "b": Binary(b"\x00")})
     assert not holds_external({"v": Holder, "e": External})
+
+
+@dataclass(slots=True)
+class Lazy:
+    name: str
+    cache: object = field(init=False, repr=False)
+
+
+def test_a_dataclass_field_never_set_holds_no_external_and_does_not_crash() -> None:
+    # An init=False field not yet set has no value; str(...) skips it, so must the walk
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": Lazy("x")})
+
+    out = io.StringIO()
+    code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
+    env = json.loads(out.getvalue())
+    assert code == 1 and env["error"]["context"] == {"v": "Lazy(name='x')"}
