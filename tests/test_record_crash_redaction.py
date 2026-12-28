@@ -1,13 +1,17 @@
 """A record whose ``__post_init__`` crashes never echoes its secret-named fields' values in
-``HANDLER_CRASHED`` (#549)"""
+``HANDLER_CRASHED`` (#549), nor on stderr, where a handler logs its error or crashes past
+its timeout (#557)"""
 
 import io
 import json
+import threading
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
-from treaty import App, Batch, Ctx, Item, NoArgs
+from treaty import App, Batch, CliExit, Ctx, Exit, Item, NoArgs
+from treaty._idempotency import IdempotencyKey, claim
 
 SECRET = "tok-9f8e7d6c5b4a"
 
@@ -112,3 +116,95 @@ def test_a_short_secret_does_not_blank_unrelated_text() -> None:
 def test_a_crashing_record_without_secret_fields_keeps_its_message() -> None:
     answer = crashed(["visits"], {"user": "ann", "page": SECRET}, "json")
     assert f"raised ValueError: page {SECRET} of ann is gone" in answer
+
+
+@dataclass(frozen=True, slots=True)
+class Chained:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        try:
+            raise ValueError(f"token {self.api_token} of {self.user} too short")
+        except ValueError as err:
+            raise Exit.CONFLICT(f"{self.user} is revoked", code="TOKEN_REVOKED") from err
+
+
+def caught_app() -> App:
+    app = App("caught", version="1.0.0")
+
+    @app.command("crash", description="Log a crash", danger_level="safe", exit_codes=(),
+                 stdin_records=Login)  # fmt: skip
+    def crash(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        try:
+            next(ctx.stdin_records)
+        except ValueError as exc:
+            ctx.log(f"skipped: {exc}")
+        return {"count": 0}
+
+    @app.command("exit", description="Log an Exit's cause", danger_level="safe",
+                 exit_codes=("CONFLICT",), stdin_records=Chained)  # fmt: skip
+    def exit_(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        try:
+            next(ctx.stdin_records)
+        except CliExit as exc:
+            ctx.log(f"skipped: {exc.__cause__}")
+        return {"count": 0}
+
+    return app
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+@pytest.mark.parametrize("command", ["crash", "exit"])
+def test_a_handler_logging_a_failed_records_error_redacts_its_secret_fields(
+    command: str, fmt: str
+) -> None:
+    # The handler's own ctx.log on stderr, as a secret argument's value is (#557)
+    err = io.StringIO()
+    code = caught_app().run(
+        [command, "--format", fmt, "-v"],
+        stdin=io.StringIO(json.dumps({"user": "ann", "api_token": SECRET}) + "\n"),
+        stdout=io.StringIO(),
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    assert code == 0
+    assert SECRET not in err.getvalue()
+    assert "skipped: token [REDACTED] of ann too short" in err.getvalue()
+
+
+def test_a_handler_crashing_past_its_timeout_redacts_a_records_secret_fields(
+    tmp_path: Path,
+) -> None:
+    # The late traceback of an abandoned mutating handler (#557)
+    release = threading.Event()
+    app = App("late", version="1.0.0", state_dir=tmp_path, default_timeout=0.2)
+
+    @app.command("revoke", description="Revoke logins", danger_level="mutating",
+                 exit_codes=(), stdin_records=Login)  # fmt: skip
+    def revoke(args: NoArgs, ctx: Ctx) -> Done:
+        try:
+            next(ctx.stdin_records)
+        except ValueError as exc:
+            release.wait(10)  # past the timeout, until the response is written
+            raise RuntimeError(f"gave up: {exc}") from exc
+        return Done(effect="revoked")
+
+    out, err = io.StringIO(), io.StringIO()
+    app.run(
+        ["revoke", "--idempotency-key", "k1"],
+        stdin=io.StringIO(json.dumps({"user": "ann", "api_token": SECRET}) + "\n"),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    assert json.loads(out.getvalue())["error"]["code"] == "TIMEOUT"
+    release.set()
+    # The late handler's thread holds the key until it wrote its traceback
+    with claim(tmp_path, IdempotencyKey("k1"), wait_seconds=10):
+        pass
+    assert "Traceback" in err.getvalue()
+    assert SECRET not in err.getvalue()
+    assert "RuntimeError: gave up: token [REDACTED] of ann too short" in err.getvalue()
