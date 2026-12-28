@@ -107,7 +107,8 @@ def _tuple(value: tuple[object, ...], items: list[object]) -> object:
     """A tuple with its items redacted. A plain tuple stays one (#562). A subclass with
     nothing to hide is left as it is, so a scalar's ``serialize=`` still gets it; else a
     namedtuple is rebuilt with ``_make``, and any other subclass, whose constructor may
-    take other arguments, becomes a list (#568)"""
+    take other arguments, becomes a list (#568), as does a namedtuple whose ``_make`` of
+    its own refuses the redacted items: the error being reported is still written"""
     if type(value) is tuple:
         return tuple(items)
     if items == list(value):
@@ -116,7 +117,7 @@ def _tuple(value: tuple[object, ...], items: list[object]) -> object:
     if callable(make) and hasattr(type(value), "_fields"):
         try:
             return make(items)
-        except TypeError:  # a _make of its own taking other arguments
+        except Exception:  # noqa: BLE001 - a namedtuple's own _make is user code
             return items
     return items
 

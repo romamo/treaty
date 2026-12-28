@@ -5,7 +5,7 @@ that redact to the same text both stay, the later one suffixed, never one droppe
 import io
 import json
 from collections import namedtuple
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -228,6 +228,39 @@ def test_a_namedtuple_in_an_exec_fallback_context_is_redacted() -> None:
     out = io.StringIO()
     line = {"_cmd": "old", "password": WORD}
     App("bean", version="1.0.0", exec_fallback=PairFallback()).run(
+        ["exec"],
+        stdin=io.StringIO(json.dumps(line) + "\n"),
+        stdout=out,
+        stderr=io.StringIO(),
+        env={},
+        isatty=False,
+    )
+    assert WORD not in out.getvalue()
+    assert json.loads(out.getvalue())["error"]["context"] == {"pair": ["[REDACTED]", 1]}
+
+
+class Checked(Pair):
+    """A namedtuple whose own ``_make`` refuses a token it did not issue"""
+
+    @classmethod
+    def _make(cls, iterable: Iterable[object]) -> Checked:
+        items = list(iterable)
+        if not str(items[0]).startswith("sk_"):
+            raise ValueError("not a token")
+        return cls(*items)
+
+
+class CheckedFallback:
+    def __call__(self, cmd: str, payload: Mapping[str, object]) -> object:
+        raise ParseError("bad", context={"pair": Checked(payload["password"], 1)})
+
+
+def test_a_namedtuple_whose_make_raises_is_still_redacted_in_the_envelope() -> None:
+    # The class's own _make is user code: any error from it falls back to a list, and the
+    # envelope is still written (#568)
+    out = io.StringIO()
+    line = {"_cmd": "old", "password": WORD}
+    App("bean", version="1.0.0", exec_fallback=CheckedFallback()).run(
         ["exec"],
         stdin=io.StringIO(json.dumps(line) + "\n"),
         stdout=out,
