@@ -37,6 +37,8 @@ class Project:
             raise Exit.NO_PROJECT("no such project", context={"directory": str(directory)})
         if directory.name == "malformed":
             raise ParseError("project directory is not a project", context={"flag": "project"})
+        if directory.name == "numbered":
+            raise ParseError(123)  # type: ignore[arg-type]
         return cls(directory)
 
 
@@ -148,6 +150,15 @@ def test_parse_error_inside_acquire_is_validation_after_start() -> None:
     assert env["error"]["code"] == "VALIDATION_AFTER_START"
     assert env["error"]["phase"] == "execution"
     assert env["error"]["context"]["flag"] == "project"
+
+
+def test_parse_error_inside_acquire_whose_message_is_not_text_is_invalid_exit() -> None:
+    """#612: refused with an envelope, not a crash of treaty"""
+    code, env = run(["deploy", "--component", "api", "--project", "/srv/numbered"])
+    assert code == 1
+    assert env["error"]["code"] == "INVALID_EXIT"
+    assert env["error"]["phase"] == "execution"
+    assert env["error"]["context"] == {"command": "deploy"}
 
 
 def test_acquisition_runs_under_the_command_timeout() -> None:
