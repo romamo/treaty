@@ -249,8 +249,8 @@ def _spellings(value: object) -> set[str]:
     """Every spelling of a secret field's value a message may quote, at least
     ``MIN_REDACTED`` long: its ``str`` and ``repr``, the escaped forms ``repr`` and JSON put
     in a message, and those of each item of an array or mapping, one secret each. A boolean
-    has none: a mistyped ``true`` is no secret, and its ``True`` would blank every later
-    ``True`` the run writes (#569)"""
+    or null has none, an item's too: a mistyped ``true`` is no secret, and its ``True``
+    would blank every later ``True`` the run writes (#569)"""
     if value is None:
         return set()
     values = [value]
@@ -260,7 +260,7 @@ def _spellings(value: object) -> set[str]:
         values += value
     spellings: set[str] = set()
     for one in values:
-        if isinstance(one, bool):  # before any int handling: bool is an int
+        if one is None or isinstance(one, bool):  # before any int handling: bool is an int
             continue
         for form in (str(one), repr(one)):
             if len(form) >= MIN_REDACTED:
