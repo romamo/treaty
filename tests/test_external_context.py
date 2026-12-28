@@ -248,3 +248,21 @@ def test_external_as_a_context_key_is_invalid_exit_never_its_repr() -> None:
         assert "External(" not in out.getvalue() and "secret" not in out.getvalue(), how
         env = json.loads(out.getvalue())
         assert code == 1 and env["error"]["code"] == "INVALID_EXIT", how
+
+
+def test_external_deep_in_a_context_key_is_invalid_exit_never_its_repr() -> None:
+    # json_safe writes a key as its whole text, however deep it nests: an External 70
+    # tuples down a key passed the walk's depth limit and reached stdout as its repr
+    key: object = External("secret")
+    for _ in range(70):
+        key = (key,)
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad value", context={key: 1})
+
+    out = io.StringIO()
+    code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
+    assert "External(" not in out.getvalue() and "secret" not in out.getvalue()
+    assert code == 1 and json.loads(out.getvalue())["error"]["code"] == "INVALID_EXIT"
