@@ -13,7 +13,7 @@ import dataclasses
 import datetime as dt
 import json
 import typing
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import MISSING, dataclass, field
 from enum import Enum, Flag
 from typing import Any
@@ -133,16 +133,23 @@ def holds_external(value: object) -> bool:
 def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
     if isinstance(value, External):
         return True
-    if depth > 64 or not isinstance(value, (Mapping, list, tuple, set, frozenset)):
+    # A dataclass instance is written as str(...), which embeds a field's External repr
+    # (#616); a dataclass class is not walked
+    instance = dataclasses.is_dataclass(value) and not isinstance(value, type)
+    if depth > 64 or not (instance or isinstance(value, (Mapping, list, tuple, set, frozenset))):
         return False
     inner = _entered(value, path)
     if inner is None:
         return False
-    if isinstance(value, Mapping):
-        return any(
-            _key_holds_external(k) or _holds_external(v, depth + 1, inner) for k, v in value.items()
-        )
-    return any(_holds_external(v, depth + 1, inner) for v in value)
+    if instance:
+        items: Iterable[object] = (getattr(value, f.name) for f in dataclasses.fields(value))
+    elif isinstance(value, Mapping):
+        if any(_key_holds_external(k) for k in value):
+            return True
+        items = value.values()
+    else:
+        items = value
+    return any(_holds_external(v, depth + 1, inner) for v in items)
 
 
 def _key_holds_external(key: object) -> bool:
