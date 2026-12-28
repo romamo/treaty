@@ -3945,6 +3945,16 @@ def _fallback_payload(request: DispatchRequest) -> dict[str, object]:
     return payload
 
 
+def _fallback_context(
+    context: Mapping[str, object], redact: Callable[[str], str]
+) -> dict[str, object]:
+    """An ``exec_fallback`` refusal's context as stdout gets it: scrubbed, made JSON, and
+    redacted again, since an object such as a dataclass is written as its text, and the
+    secret in it shows only once it is one (#579)"""
+    scrubbed = json_safe(scrub_fields(context, redact))
+    return cast(dict[str, object], redacted(scrubbed, redact))
+
+
 def _named_secrets(value: object, name: str = "") -> list[object]:
     """The scalar values under a credential name, at any depth"""
     if isinstance(value, Mapping):
@@ -7392,7 +7402,7 @@ class _Run:
             # a cancellation cancels
             result = user_code(lambda: fallback(cmd, payload), passing=_HANDLER_SIGNALS)
         except ParseError as exc:
-            context = scrub_fields(exc.context, redact)
+            context = _fallback_context(exc.context, redact)
             refused = ParseError(
                 redact(exc.message), context=context, suggestion=exc.suggestion, code=exc.code
             )
@@ -7402,7 +7412,7 @@ class _Run:
         except KeyboardInterrupt:
             return self._cancelled(request.path, CancelSignal("SIGINT", 130), started, meta)
         except InputRequired as exc:
-            context = scrub_fields(exc.context, redact)
+            context = _fallback_context(exc.context, redact)
             needed = InputRequired(
                 exc.code,
                 redact(exc.message),
