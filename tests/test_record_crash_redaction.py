@@ -244,6 +244,36 @@ def test_a_handler_crashing_past_its_timeout_redacts_a_records_secret_fields(
     assert "RuntimeError: gave up: token [REDACTED] of ann too short" in err.getvalue()
 
 
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_mistyped_bool_secret_does_not_redact_every_true(fmt: str) -> None:
+    # A boolean in a secret-named field fails RECORD_INVALID; its True is no secret, so a
+    # later True the handler logs stays as it is (#569)
+    app = App("flags", version="1.0.0")
+
+    @app.command("scan", description="Scan logins", danger_level="safe",
+                 exit_codes=(), stdin_records=Login)  # fmt: skip
+    def scan(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        try:
+            next(ctx.stdin_records)
+        except CliExit as exc:
+            ctx.log(f"skipped: {exc.message}")
+        ctx.log("dry run is True")
+        return {"count": 0}
+
+    err = io.StringIO()
+    code = app.run(
+        ["scan", "--format", fmt, "-v"],
+        stdin=io.StringIO(json.dumps({"user": "ann", "api_token": True}) + "\n"),
+        stdout=io.StringIO(),
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    assert code == 0
+    assert "skipped: line 1: 'api_token' expects a string" in err.getvalue()
+    assert "dry run is True" in err.getvalue()
+
+
 def test_a_redactor_made_before_a_record_fails_redacts_its_secrets_after() -> None:
     # A held handler thread's redactor is made before the handler reads a record (#557)
     learned: set[str] = set()
