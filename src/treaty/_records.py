@@ -206,8 +206,9 @@ class RecordSpec:
             raise _invalid(line, None, f"line {line}: {exc}") from None
         except CliExit:
             raise
-        except Exception:  # noqa: BLE001 - __post_init__ is user code; re-raised as it is
-            # A bug, answered HANDLER_CRASHED, whose message may quote a secret field
+        except BaseException:  # noqa: BLE001 - __post_init__ is user code; re-raised as it is
+            # A bug, answered HANDLER_CRASHED, whose message may quote a secret field; a
+            # sys.exit() there too, which is no Exception (#557)
             crashed.update(self._secret_spellings(value, values))
             raise
 

@@ -6,4 +6,5 @@
   traceback of a mutating handler that crashes past its timeout: they are `[REDACTED]`
   wherever a secret argument's value is, from the moment the record fails, a redaction made
   earlier on another thread included. A handler's own `treaty.Exit` that quotes one is
-  redacted on stdout too (#557)
+  redacted on stdout too. So is a record whose `__post_init__` calls `sys.exit()` with
+  one in its message, in `HANDLER_CRASHED` and its traceback (#557)
