@@ -5666,7 +5666,7 @@ class _Run:
                 entry.code.value,
                 error=ErrorDetail(
                     code="INVALID_EXIT",
-                    message=f"{where}raised a ParseError whose message is a "
+                    message=f"{where}raised a ParseError whose message is not text but "
                     f"{type(exc.message).__qualname__}; messages are text",
                     retryable=False,
                     context={} if command is None else {"command": command.path.value},
@@ -7170,7 +7170,7 @@ class _Run:
                 return self._broken(command, "INVALID_EXIT", message, started, meta)
             if not isinstance(message, str):
                 message = (
-                    f"Command {command.path} raised ARG_ERROR whose message is a "
+                    f"Command {command.path} raised ARG_ERROR whose message is not text but "
                     f"{type(message).__qualname__}; messages are text"
                 )
                 return self._broken(command, "INVALID_EXIT", message, started, meta)
