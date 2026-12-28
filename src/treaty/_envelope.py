@@ -19,27 +19,38 @@ from ._exit import RetryStrategy
 _MAX_DEPTH = 32
 
 
-def json_safe(value: object, depth: int = 0) -> object:
+def json_safe(value: object) -> object:
     """Error context is diagnostic and holds whatever a parser or handler put there:
     rejected input (NaN, an int too long for ``str()``, deep nesting) or objects such
-    as a Decimal or Path. Everything becomes JSON; unknown objects become their text."""
-    if depth > _MAX_DEPTH:
-        return "..."
-    if value is None or isinstance(value, (bool, str)):
-        return value
-    if isinstance(value, float):
-        return value if math.isfinite(value) else str(value)
-    if isinstance(value, int):
-        if value.bit_length() > 1000:
-            return f"an integer of {value.bit_length()} bits"
-        return int(value)  # an IntEnum or other subclass as a plain number
-    if isinstance(value, Enum):
-        return json_safe(value.value, depth + 1)
-    if isinstance(value, Mapping):
-        return {str(k): json_safe(v, depth + 1) for k, v in value.items()}
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return [json_safe(v, depth + 1) for v in value]
-    return str(value)
+    as a Decimal or Path. Everything becomes JSON; unknown objects become their text.
+    A container met again inside itself becomes ``[CYCLE]`` there (#583)"""
+    # Imported here, not at the top: _redact imports this module, so a top-level import
+    # would be circular. The cycle marker and the path step are #581's, not a second copy
+    from ._redact import CYCLE, _entered
+
+    def safe(value: object, depth: int, path: frozenset[int]) -> object:
+        if depth > _MAX_DEPTH:
+            return "..."
+        if value is None or isinstance(value, (bool, str)):
+            return value
+        if isinstance(value, float):
+            return value if math.isfinite(value) else str(value)
+        if isinstance(value, int):
+            if value.bit_length() > 1000:
+                return f"an integer of {value.bit_length()} bits"
+            return int(value)  # an IntEnum or other subclass as a plain number
+        if isinstance(value, Enum):
+            return safe(value.value, depth + 1, path)
+        if not isinstance(value, (Mapping, list, tuple, set, frozenset)):
+            return str(value)
+        inner = _entered(value, path)
+        if inner is None:
+            return CYCLE
+        if isinstance(value, Mapping):
+            return {str(k): safe(v, depth + 1, inner) for k, v in value.items()}
+        return [safe(v, depth + 1, inner) for v in value]
+
+    return safe(value, 0, frozenset())
 
 
 # REQ-F-007: CSI (colors, cursor movement), OSC (titles, links), other two-byte escapes,
