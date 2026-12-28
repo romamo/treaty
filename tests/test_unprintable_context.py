@@ -1,0 +1,93 @@
+"""An object whose ``__str__`` raises in an ``exec_fallback`` refusal's context, as a
+value or as a mapping key, is written as ``[UNPRINTABLE]`` (#585): the envelope is still
+written, naming the error, with no partial text of the object."""
+
+import io
+import json
+from collections.abc import Mapping
+from typing import Any
+
+import pytest
+
+from treaty import App, ParseError
+from treaty._envelope import json_safe
+from treaty._redact import redacted, scrub_fields
+
+
+class Unprintable:
+    """An object whose text is user code that raises"""
+
+    def __str__(self) -> str:
+        raise ValueError("no text")
+
+
+class Interrupting:
+    def __str__(self) -> str:
+        raise KeyboardInterrupt
+
+
+class Printable:
+    def __str__(self) -> str:
+        return "printable"
+
+
+class AsValue:
+    def __call__(self, cmd: str, payload: Mapping[str, object]) -> object:
+        raise ParseError("bad", context={"thing": Unprintable(), "ok": Printable()})
+
+
+class AsKeys:
+    def __call__(self, cmd: str, payload: Mapping[str, object]) -> object:
+        raise ParseError("bad", context={"table": {Unprintable(): 1, Unprintable(): 2}})
+
+
+def fallback_run(fallback: object) -> tuple[int, Any]:
+    out = io.StringIO()
+    line = {"_cmd": "old", "password": "sk_live_abcdef"}
+    code = App("bean", version="1.0.0", exec_fallback=fallback).run(
+        ["exec"],
+        stdin=io.StringIO(json.dumps(line) + "\n"),
+        stdout=out,
+        stderr=io.StringIO(),
+        env={},
+        isatty=False,
+    )
+    return code, json.loads(out.getvalue())
+
+
+def test_an_unprintable_context_value_is_written_as_a_placeholder() -> None:
+    code, envelope = fallback_run(AsValue())
+    assert code == 1  # exec's own exit code when a line failed
+    assert envelope["meta"]["exit_code"] == 2
+    error = envelope["error"]
+    assert error["code"] == "ARG_ERROR"
+    assert error["context"] == {"thing": "[UNPRINTABLE]", "ok": "printable"}
+
+
+def test_two_unprintable_context_keys_are_both_kept() -> None:
+    code, envelope = fallback_run(AsKeys())
+    assert code == 1
+    assert envelope["meta"]["exit_code"] == 2
+    table = envelope["error"]["context"]["table"]
+    assert table == {"[UNPRINTABLE]": 1, "[UNPRINTABLE]#2": 2}
+
+
+def test_json_safe_and_the_walks_write_the_placeholder() -> None:
+    assert json_safe({"v": Unprintable(), "p": Printable()}) == {
+        "v": "[UNPRINTABLE]",
+        "p": "printable",
+    }
+    assert json_safe({Unprintable(): 1, Unprintable(): 2}) == {
+        "[UNPRINTABLE]": 1,
+        "[UNPRINTABLE]#2": 2,
+    }
+    assert redacted({Unprintable(): 1, Unprintable(): 2}, str) == {
+        "[UNPRINTABLE]": 1,
+        "[UNPRINTABLE]#2": 2,
+    }
+    assert scrub_fields({Unprintable(): 1}) == {"[UNPRINTABLE]": 1}
+
+
+def test_an_interrupt_from_str_still_propagates() -> None:
+    with pytest.raises(KeyboardInterrupt):
+        json_safe(Interrupting())
