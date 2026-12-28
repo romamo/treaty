@@ -8,9 +8,11 @@ using the narrower ``secret_field`` so ``author`` and ``token_count`` stay reada
 
 from __future__ import annotations
 
+import functools
 import re
 import sys
-from collections.abc import Callable, Collection, Iterable, Mapping
+import threading
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from typing import cast
 
 from ._envelope import UNPRINTABLE, printed, strip_7bit_escapes, strip_escapes
@@ -412,6 +414,13 @@ def replacer(spellings: Collection[str]) -> Callable[[str], str]:
             text = text.replace(spelling, REDACTED)
         return text
 
+    return _through_escapes(replaced)
+
+
+def _through_escapes(replaced: Callable[[str], str]) -> Callable[[str], str]:
+    """``replaced``, applied to the text and, while it holds terminal escapes, to the text
+    without them too (``replacer``)"""
+
     def redact(text: str) -> str:
         text = replaced(text)
         while "\x1b" in text or "\x9b" in text or "\x9d" in text:
@@ -427,20 +436,129 @@ def replacer(spellings: Collection[str]) -> Callable[[str], str]:
     return redact
 
 
-def growing_replacer(fixed: Collection[str], learned: set[str]) -> Callable[[str], str]:
-    """``replacer`` of ``fixed`` and ``learned``, a set the run adds to as it goes, such as
-    the secret spellings of each ``stdin_records=`` record that failed to build (#557).
-    Rebuilt when ``learned`` grows, so a spelling learned after this was made, on another
-    thread too, is replaced from then on"""
-    built = (0, replacer(fixed))
+class _Bucket:
+    """The spellings of one ``_Index`` that start with the same ``MIN_REDACTED``
+    characters, by length, the longest length first"""
+
+    __slots__ = ("by_length", "lengths")
+
+    def __init__(self) -> None:
+        self.by_length: dict[int, set[str]] = {}
+        self.lengths: tuple[int, ...] = ()
+
+
+class _Index:
+    """Spellings, each at least ``MIN_REDACTED`` long, found in a text in one pass whose
+    work per character stays the same however many are indexed: the text's next
+    ``MIN_REDACTED`` characters pick a bucket, then one set lookup per length in it.
+
+    ``add`` is the caller's to serialize; reading needs no lock: a length is in
+    ``by_length`` before ``lengths`` names it, and a bucket is whole before it is filed"""
+
+    def __init__(self, spellings: Iterable[str] = ()) -> None:
+        self._buckets: dict[str, _Bucket] = {}
+        for spelling in spellings:
+            self.add(spelling)
+
+    def add(self, spelling: str) -> None:
+        if len(spelling) < MIN_REDACTED:
+            raise ValueError(f"a redacted spelling is at least {MIN_REDACTED} characters long")
+        key = spelling[:MIN_REDACTED]
+        bucket = self._buckets.get(key)
+        fresh = bucket is None
+        if bucket is None:
+            bucket = _Bucket()
+        size = len(spelling)
+        same = bucket.by_length.get(size)
+        if same is None:
+            bucket.by_length[size] = {spelling}
+            bucket.lengths = tuple(sorted((*bucket.lengths, size), reverse=True))
+        else:
+            same.add(spelling)
+        if fresh:
+            self._buckets[key] = bucket
+
+    def __bool__(self) -> bool:
+        return bool(self._buckets)
+
+    def longest_at(self, text: str, at: int, longer_than: int) -> int:
+        """The length of the longest spelling at ``at`` in ``text`` longer than
+        ``longer_than``, else ``longer_than``"""
+        bucket = self._buckets.get(text[at : at + MIN_REDACTED])
+        if bucket is not None:
+            for size in bucket.lengths:
+                if size <= longer_than:
+                    break
+                if text[at : at + size] in bucket.by_length[size]:
+                    return size
+        return longer_than
+
+
+def _replace_indexed(text: str, indexes: tuple[_Index, ...]) -> str:
+    """Each spelling of ``indexes`` in ``text`` replaced with ``REDACTED``, the longest one
+    that starts at a place first, as ``StreamRedactor``'s alternation does"""
+    parts: list[str] = []
+    start = at = 0
+    last = len(text) - MIN_REDACTED
+    while at <= last:
+        longest = 0
+        for index in indexes:
+            longest = index.longest_at(text, at, longest)
+        if longest:
+            parts += (text[start:at], REDACTED)
+            at = start = at + longest
+        else:
+            at += 1
+    if not parts:
+        return text
+    parts.append(text[start:])
+    return "".join(parts)
+
+
+class LearnedSecrets:
+    """Secret spellings a run learns as it goes, such as those of each ``stdin_records=``
+    record's secret-named fields (#557, #565), kept for the run. Added to from any thread.
+
+    Indexed as they are added, so a redaction made before one was learned replaces it
+    from then on, and its work per write does not grow with how many are known: a run of
+    thousands of records, each with its own token, logs a line per record in linear time"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._known: set[str] = set()
+        self.index = _Index()
+
+    def update(self, spellings: Iterable[str]) -> None:
+        with self._lock:
+            for spelling in spellings:
+                if spelling not in self._known:
+                    self.index.add(spelling)
+                    self._known.add(spelling)
+
+    def __len__(self) -> int:
+        return len(self._known)
+
+    def __iter__(self) -> Iterator[str]:
+        with self._lock:
+            return iter(frozenset(self._known))
+
+
+def growing_replacer(fixed: Collection[str], learned: LearnedSecrets) -> Callable[[str], str]:
+    """``replacer`` of ``fixed`` and of ``learned``, which the run adds to as it goes, on
+    another thread too: a spelling learned after this was made is replaced from then on.
+    While ``learned`` is empty, ``replacer``'s alone; then one pass over both indexes,
+    never a rebuild over everything learned so far (#565)"""
+    alone = replacer(fixed)
+    both: Callable[[str], str] | None = None
 
     def redact(text: str) -> str:
-        nonlocal built
-        current = built
-        if len(learned) != current[0]:
-            seen = frozenset(learned)  # one copy, while another thread may add to it
-            current = built = (len(seen), replacer({*fixed, *seen}))
-        return current[1](text)
+        nonlocal both
+        if not learned.index:
+            return alone(text)
+        if both is None:
+            indexes = (_Index(fixed), learned.index)
+            both = _through_escapes(functools.partial(_replace_indexed, indexes=indexes))
+        return both(text)
 
     return redact
 
