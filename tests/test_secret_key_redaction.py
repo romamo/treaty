@@ -180,3 +180,17 @@ def test_a_tuple_key_holding_a_secret_is_redacted() -> None:
         "('ok',)": 2,
     }
     assert redacted({(WORD,): 1, ("ok",): 2}, redact) == {"('[REDACTED]',)": 1, ("ok",): 2}
+
+
+def test_a_tuple_value_is_redacted_as_a_list_is_and_stays_a_tuple() -> None:
+    """A tuple's strings and numbers are redacted as a list's are (#562)"""
+    value = {"pair": (WORD, PIN, "plain", 1), "nested": [(f"x-{WORD}",)]}
+    expected = {
+        "pair": ("[REDACTED]", "[REDACTED]", "plain", 1),
+        "nested": [("x-[REDACTED]",)],
+    }
+    assert scrub("", value, redact) == expected
+    assert scrub_fields(value, redact) == expected
+    assert redacted(value, redact) == expected
+    assert type(scrub("", (WORD,), redact)) is tuple
+    assert type(redacted((WORD,), redact)) is tuple
