@@ -226,8 +226,10 @@ class _Walk:
         if isinstance(tp, Shape):
             if isinstance(value, list):
                 return [
-                    self.value(v, tp.of.get(i, object), (*path, i), secret)
-                    for i, v in enumerate(value)
+                    self.value(v, tp.of.get(i, object), (*path, i), s)
+                    for i, (v, s) in enumerate(
+                        zip(value, _items_by_name(path, value, secret), strict=True)
+                    )
                 ]
             if isinstance(value, dict):
                 return {
@@ -253,8 +255,10 @@ class _Walk:
             else:
                 items = [args[0] if origin in (list, tuple) and args else object] * len(value)
             return [
-                self.value(v, t, (*path, i), secret)
-                for i, (v, t) in enumerate(zip(value, items, strict=False))
+                self.value(v, t, (*path, i), s)
+                for i, (v, t, s) in enumerate(
+                    zip(value, items, _items_by_name(path, value, secret), strict=False)
+                )
             ]
         if not isinstance(value, dict) or is_binary(value):
             return value
@@ -306,10 +310,12 @@ class _Walk:
                     if isinstance(items, list)
                     else (items if isinstance(items, dict) else {}),
                     (*path, i),
-                    secret,
+                    s,
                     defs,
                 )
-                for i, v in enumerate(value)
+                for i, (v, s) in enumerate(
+                    zip(value, _items_by_name(path, value, secret), strict=True)
+                )
             ]
         if not isinstance(value, dict) or is_binary(value):
             return value
@@ -358,6 +364,20 @@ def _by_name(key: object, value: object, inherited: bool | None) -> bool | None:
     if public_key_name(key):
         return True if any(_PRIVATE.search(t) for t in texts) else None
     return True if secret_field(key) and not all(public_key(t) for t in texts) else None
+
+
+def _items_by_name(
+    path: tuple[str | int, ...], items: list[object], secret: bool | None
+) -> list[bool | None]:
+    """What protects each item of the array at ``path``: ``secret`` when it was decided.
+    Else a mixed array's text is its key's text, decided together as ``_by_name`` decides
+    an array of strings, while a nested object or array follows its own keys' rule
+    (#566); an array of strings alone was decided by its key already."""
+    if secret is not None or not path or not isinstance(path[-1], str):
+        return [secret] * len(items)
+    texts = [v for v in items if isinstance(v, str)]
+    named = _by_name(path[-1], texts, None) if texts else None
+    return [named if isinstance(v, str) else None for v in items]
 
 
 def _ssh_blob_type(body: str) -> str | None:
