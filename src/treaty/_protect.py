@@ -372,11 +372,13 @@ def _items_by_name(
     """What protects each item of the array at ``path``: ``secret`` when it was decided.
     Else a mixed array's text is its key's text, decided together as ``_by_name`` decides
     an array of strings, while a nested object or array follows its own keys' rule
-    (#566); an array of strings alone was decided by its key already."""
-    if secret is not None or not path or not isinstance(path[-1], str):
+    (#566); an array of strings alone was decided by its key already. An array nested in
+    an array has no key of its own: its text is the nearest key's."""
+    key = next((k for k in reversed(path) if isinstance(k, str)), None)
+    if secret is not None or key is None:
         return [secret] * len(items)
     texts = [v for v in items if isinstance(v, str)]
-    named = _by_name(path[-1], texts, None) if texts else None
+    named = _by_name(key, texts, None) if texts else None
     return [named if isinstance(v, str) else None for v in items]
 
 
