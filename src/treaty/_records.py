@@ -130,25 +130,28 @@ class RecordSpec:
         """Whether the record type has a field of that name"""
         return any(f.name == name for f in self.fields)
 
-    def build(self, value: object, line: int, crashed: set[str]) -> object:
+    def build(self, value: object, line: int, secrets: set[str]) -> object:
         """One record from a JSON value, or ``RECORD_INVALID`` naming the line and field,
         its secret-named fields' values written as ``[REDACTED]`` (#544), as they are in a
-        ``treaty.Exit`` its ``__post_init__`` raises (#547). A record that fails to build
-        adds their spellings to ``crashed``, which the run redacts from ``HANDLER_CRASHED``
+        ``treaty.Exit`` its ``__post_init__`` raises (#547). Every record, built or failed,
+        adds their spellings to ``secrets``, which the run redacts from ``HANDLER_CRASHED``
         (#549) and from what reaches stderr, such as the handler logging the error it
-        caught, or an ``Exit``'s cause (#557)"""
+        caught, an ``Exit``'s cause (#557), or a built record's secret field (#565)"""
         if not isinstance(value, dict):
             raise _invalid(line, None, f"line {line} is a JSON {_kind(value)}, not an object")
         values: dict[str, object] = {}
         try:
-            return self._build(value, values, line, crashed)
+            record = self._build(value, values, line, secrets)
         except CliExit as exc:
             # RECORD_INVALID, or a treaty.Exit its __post_init__ raised, whose code and exit
             # status stay the author's (#547)
             spellings = self._secret_spellings(value, values)
-            crashed.update(spellings)
+            secrets.update(spellings)
             self._scrub(exc, spellings)
             raise
+        # The handler may log a built record's secret field, as it may a secret argument
+        secrets.update(self._secret_spellings(value, values))
+        return record
 
     def _secret_spellings(self, raw: dict[str, object], built: dict[str, object]) -> set[str]:
         """Every spelling of the record's secret-named fields' values, as the input gave
@@ -175,7 +178,7 @@ class RecordSpec:
         exc.context = scrub_fields(exc.context, redact)
 
     def _build(
-        self, value: dict[str, object], values: dict[str, object], line: int, crashed: set[str]
+        self, value: dict[str, object], values: dict[str, object], line: int, secrets: set[str]
     ) -> object:
         """The record, each field's built value kept in ``values`` as it is built"""
         known = {f.name: f for f in self.fields}
@@ -209,7 +212,7 @@ class RecordSpec:
         except BaseException:  # noqa: BLE001 - __post_init__ is user code; re-raised as it is
             # A bug, answered HANDLER_CRASHED, whose message may quote a secret field; a
             # sys.exit() there too, which is no Exception (#557)
-            crashed.update(self._secret_spellings(value, values))
+            secrets.update(self._secret_spellings(value, values))
             raise
 
 
@@ -297,13 +300,13 @@ def _refused(exc: CliExit) -> ParseError:
 class Records(Iterator[object]):
     """``ctx.stdin_records``: each record of the input, built as the handler iterates"""
 
-    def __init__(self, lines: Lines, spec: RecordSpec, warn: WarnSink, crashed: set[str]) -> None:
+    def __init__(self, lines: Lines, spec: RecordSpec, warn: WarnSink, secrets: set[str]) -> None:
         self._lines = lines
         self._spec = spec
         self._warn = warn
-        self._crashed = crashed
-        """Spellings of the secret fields of each record that failed to build, which the
-        run redacts from ``HANDLER_CRASHED`` (#549) and stderr (#557)"""
+        self._secrets = secrets
+        """Spellings of the secret fields of each record read, built or failed, which the
+        run redacts from ``HANDLER_CRASHED`` (#549) and stderr (#557, #565)"""
         self._queue: deque[tuple[int, object]] = deque()
         self._ended = False
         self._events = 0
@@ -320,7 +323,7 @@ class Records(Iterator[object]):
                 raise StopIteration
             return self._built.popleft()
         line, value = self._next_value()
-        return self._spec.build(value, line, self._crashed)
+        return self._spec.build(value, line, self._secrets)
 
     def read_ahead(self) -> None:
         """Read and build every record now, before the handler runs, which then iterates
@@ -342,7 +345,7 @@ class Records(Iterator[object]):
                 continue
             try:
                 built.append(
-                    user_code(functools.partial(self._spec.build, value, line, self._crashed))
+                    user_code(functools.partial(self._spec.build, value, line, self._secrets))
                 )
             except UserCodeError as exc:
                 cause = exc.cause
