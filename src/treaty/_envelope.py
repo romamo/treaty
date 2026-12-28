@@ -18,11 +18,24 @@ from ._exit import RetryStrategy
 # Deeper than this, echoed input is cut: an agent needs the shape, not 1,000 brackets
 _MAX_DEPTH = 32
 
+UNPRINTABLE = "[UNPRINTABLE]"
+"""What an object whose ``__str__`` raises is written as (#585)"""
+
+
+def printed(value: object) -> str:
+    """``value``'s text, or ``[UNPRINTABLE]`` when its ``__str__`` raises: never part of
+    its text, nor its ``repr``"""
+    try:
+        return str(value)
+    except Exception:  # noqa: BLE001 - an object's __str__ is user code
+        return UNPRINTABLE
+
 
 def json_safe(value: object) -> object:
     """Error context is diagnostic and holds whatever a parser or handler put there:
     rejected input (NaN, an int too long for ``str()``, deep nesting) or objects such
-    as a Decimal or Path. Everything becomes JSON; unknown objects become their text.
+    as a Decimal or Path. Everything becomes JSON; unknown objects become their text,
+    ``[UNPRINTABLE]`` when their ``__str__`` raises, a second such key ``[UNPRINTABLE]#2``.
     A container met again inside itself becomes ``[CYCLE]`` there (#583)"""
     # Imported here, not at the top: _redact imports this module, so a top-level import
     # would be circular. The cycle marker and the path step are #581's, not a second copy
@@ -32,7 +45,7 @@ def json_safe(value: object) -> object:
         # An int key too long for str() is spelled as such a value is (#629)
         if isinstance(k, int) and k.bit_length() > 1000:
             return f"an integer of {k.bit_length()} bits"
-        return str(k)
+        return printed(k)
 
     def safe(value: object, depth: int, path: frozenset[int]) -> object:
         if depth > _MAX_DEPTH:
@@ -48,15 +61,31 @@ def json_safe(value: object) -> object:
         if isinstance(value, Enum):
             return safe(value.value, depth + 1, path)
         if not isinstance(value, (Mapping, list, tuple, set, frozenset)):
-            return str(value)
+            return printed(value)
         inner = _entered(value, path)
         if inner is None:
             return CYCLE
         if isinstance(value, Mapping):
-            return {key(k): safe(v, depth + 1, inner) for k, v in value.items()}
+            shown: dict[str, object] = {}
+            for k, v in value.items():
+                text = key(k)
+                if text == UNPRINTABLE:
+                    text = unique(text, shown)
+                shown[text] = safe(v, depth + 1, inner)
+            return shown
         return [safe(v, depth + 1, inner) for v in value]
 
     return safe(value, 0, frozenset())
+
+
+def unique(key: str, taken: Collection[object]) -> str:
+    """``key``, or ``key#2``, ``#3``, and so on, the first that ``taken`` doesn't hold"""
+    if key not in taken:
+        return key
+    n = 2
+    while f"{key}#{n}" in taken:
+        n += 1
+    return f"{key}#{n}"
 
 
 # REQ-F-007: CSI (colors, cursor movement), OSC (titles, links), other two-byte escapes,
