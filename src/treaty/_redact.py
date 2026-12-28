@@ -98,6 +98,8 @@ def redacted(value: object, redact: Callable[[str], str]) -> object:
         return _keyed(((k, redacted(v, redact)) for k, v in value.items()), redact)
     if isinstance(value, list):
         return [redacted(v, redact) for v in value]
+    if type(value) is tuple:  # its shape stays (#562); a subclass's constructor may differ
+        return tuple(redacted(v, redact) for v in value)
     return _number(value, redact)
 
 
@@ -163,6 +165,8 @@ def scrub(key: str, value: object, redact: Callable[[str], str] = _unchanged) ->
         return scrub_fields(value, redact)
     if isinstance(value, list):
         return [scrub("", v, redact) for v in value]
+    if type(value) is tuple:  # its shape stays, as redacted's does (#562)
+        return tuple(scrub("", v, redact) for v in value)
     if isinstance(value, str):
         return redact(value)
     return _number(value, redact)
