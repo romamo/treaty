@@ -484,12 +484,6 @@ class _Jsonable:
         self.open: set[int] = set()
         """The containers being converted, by id, from the root down to the current one"""
 
-    def item(self, value: object, depth: int) -> object:
-        """A container's item, ``CUT`` once the budget is spent"""
-        if self.budget is not None and self.budget.spent():
-            return CUT
-        return self.value(value, depth)
-
     def value(self, value: object, depth: int) -> object:
         # isinstance reads __class__ through the value's __getattribute__, user code (D-2)
         if self.context and not class_reads(value):
@@ -553,12 +547,15 @@ class _Jsonable:
 
     def container(self, value: object, depth: int) -> object:
         # A try costs nothing until a SchemaError passes it; it gains its key on the way out,
-        # so no path is built for a value that converts
+        # so no path is built for a value that converts. An item past the budget is CUT,
+        # checked here rather than in a helper: a frame per level more would reach the
+        # recursion limit before MAX_OUTPUT_DEPTH
+        budget = self.budget
         if isinstance(value, (list, tuple)):
             items: list[object] = []
             for i, v in enumerate(value):
                 try:
-                    items.append(self.item(v, depth))
+                    items.append(CUT if budget and budget.spent() else self.value(v, depth))
                 except SchemaError as exc:
                     exc.at = (i, *exc.at)
                     raise
@@ -570,7 +567,7 @@ class _Jsonable:
                 if (self.context and not class_reads(k)) or not isinstance(k, str):
                     raise SchemaError(f"dict keys must be str, got {type(k).__name__}")
                 try:
-                    out[k] = self.item(v, depth)
+                    out[k] = CUT if budget and budget.spent() else self.value(v, depth)
                 except SchemaError as exc:
                     exc.at = (k, *exc.at)
                     raise
@@ -579,7 +576,8 @@ class _Jsonable:
         fields: dict[str, object] = {}
         for f in dataclasses.fields(value):
             try:
-                fields[f.name] = self.item(getattr(value, f.name), depth)
+                item = getattr(value, f.name)
+                fields[f.name] = CUT if budget and budget.spent() else self.value(item, depth)
             except SchemaError as exc:
                 exc.at = (f.name, *exc.at)
                 raise
