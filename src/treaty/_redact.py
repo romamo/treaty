@@ -108,16 +108,19 @@ def _entered(value: object, path: frozenset[int]) -> frozenset[int] | None:
     return path | {id(value)}
 
 
-def redacted(value: object, redact: Callable[[str], str]) -> object:
+def redacted(value: object, redact: Callable[[str], str], *, cut: bool = True) -> object:
     """A JSON value with the run's secret values replaced: in every string, and a number
     equal to a numeric secret (#258), mapping keys included (#262). A container that holds
     itself becomes ``[CYCLE]`` where it comes back (#580), and what lies deeper than
-    ``json_safe``'s limit becomes ``...`` (#584)"""
-    return _redacted(value, redact, frozenset())
+    ``json_safe``'s limit becomes ``...`` (#584), unless ``cut`` is off: a command's
+    ``data``, which ``json_safe`` never cuts, is written whole"""
+    return _redacted(value, redact, frozenset(), cut)
 
 
-def _redacted(value: object, redact: Callable[[str], str], path: frozenset[int]) -> object:
-    if len(path) > _MAX_DEPTH:  # one id per container above, so its size is the depth
+def _redacted(
+    value: object, redact: Callable[[str], str], path: frozenset[int], cut: bool
+) -> object:
+    if cut and len(path) > _MAX_DEPTH:  # one id per container above, so its size is the depth
         return CUT
     if isinstance(value, str):
         return redact(value)
@@ -127,18 +130,18 @@ def _redacted(value: object, redact: Callable[[str], str], path: frozenset[int])
     if inner is None:
         return CYCLE
     if isinstance(value, dict):
-        return _keyed(((k, _redacted(v, redact, inner)) for k, v in value.items()), redact)
+        return _keyed(((k, _redacted(v, redact, inner, cut)) for k, v in value.items()), redact)
     if isinstance(value, list):
-        return [_redacted(v, redact, inner) for v in value]
+        return [_redacted(v, redact, inner, cut) for v in value]
     if isinstance(value, (set, frozenset)):
         items = list(value)
-        return _set(value, items, [_redacted(v, redact, inner) for v in items])
+        return _set(value, items, [_redacted(v, redact, inner, cut) for v in items])
     old = _items(value)
     if old is None:
         return REDACTED
     if _field_names(value):  # rebuilt by _make in storage order, as _scrub reads it (#602)
         old = list(tuple.__iter__(value))
-    return _tuple(value, old, [_redacted(v, redact, inner) for v in old])
+    return _tuple(value, old, [_redacted(v, redact, inner, cut) for v in old])
 
 
 _CONTAINERS = (dict, list, tuple, set, frozenset)

@@ -7664,7 +7664,7 @@ class _Run:
             )
         if isinstance(data, Crashed):
             return self._fallback_failed(cmd, data.exc, redact, started, meta)
-        data = redacted(data, redact)
+        data = redacted(data, redact, cut=False)  # data is no error context: written whole
         envelope = self._envelope(0, data=data, started=started, meta=meta)
         warnings = list(envelope.warnings)
         if data is not None:

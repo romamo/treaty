@@ -64,6 +64,28 @@ def test_a_deep_list_in_an_exec_fallback_context_is_cut_and_written() -> None:
     assert envelope["error"]["context"] == {"deep": nested(32, "...")}
 
 
+class DeepResult:
+    """An exec_fallback answering with data nested past the depth limit"""
+
+    def __call__(self, cmd: str, payload: Mapping[str, object]) -> object:
+        return {"tree": nested(40, "leaf")}
+
+
+def test_deep_exec_fallback_data_is_written_whole() -> None:
+    """The cut is for error context, as json_safe's is: a command's data is never cut"""
+    out = io.StringIO()
+    app = App("bean", version="1.0.0", exec_fallback=DeepResult())
+    app.run(
+        ["exec"],
+        stdin=io.StringIO(json.dumps({"_cmd": "old"}) + "\n"),
+        stdout=out,
+        stderr=io.StringIO(),
+        env={},
+        isatty=False,
+    )
+    assert json.loads(out.getvalue())["data"] == {"tree": nested(40, "leaf")}
+
+
 def cuts(walk: Callable[[object], object]) -> None:
     deep = {"deep": nested(LEVELS, WORD)}
     assert unrecursed(lambda: walk(deep)) == {"deep": nested(32, "...")}
