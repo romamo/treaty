@@ -28,6 +28,12 @@ def json_safe(value: object) -> object:
     # would be circular. The cycle marker and the path step are #581's, not a second copy
     from ._redact import CYCLE, _entered
 
+    def key(k: object) -> str:
+        # An int key too long for str() is spelled as such a value is (#629)
+        if isinstance(k, int) and k.bit_length() > 1000:
+            return f"an integer of {k.bit_length()} bits"
+        return str(k)
+
     def safe(value: object, depth: int, path: frozenset[int]) -> object:
         if depth > _MAX_DEPTH:
             return "..."
@@ -47,7 +53,7 @@ def json_safe(value: object) -> object:
         if inner is None:
             return CYCLE
         if isinstance(value, Mapping):
-            return {str(k): safe(v, depth + 1, inner) for k, v in value.items()}
+            return {key(k): safe(v, depth + 1, inner) for k, v in value.items()}
         return [safe(v, depth + 1, inner) for v in value]
 
     return safe(value, 0, frozenset())
