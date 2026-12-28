@@ -133,8 +133,10 @@ class RecordSpec:
     def build(self, value: object, line: int, crashed: set[str]) -> object:
         """One record from a JSON value, or ``RECORD_INVALID`` naming the line and field,
         its secret-named fields' values written as ``[REDACTED]`` (#544), as they are in a
-        ``treaty.Exit`` its ``__post_init__`` raises (#547). A ``__post_init__`` that
-        crashes adds their spellings to ``crashed``, for ``HANDLER_CRASHED`` (#549)"""
+        ``treaty.Exit`` its ``__post_init__`` raises (#547). A record that fails to build
+        adds their spellings to ``crashed``, which the run redacts from ``HANDLER_CRASHED``
+        (#549) and from what reaches stderr, such as the handler logging the error it
+        caught, or an ``Exit``'s cause (#557)"""
         if not isinstance(value, dict):
             raise _invalid(line, None, f"line {line} is a JSON {_kind(value)}, not an object")
         values: dict[str, object] = {}
@@ -143,7 +145,9 @@ class RecordSpec:
         except CliExit as exc:
             # RECORD_INVALID, or a treaty.Exit its __post_init__ raised, whose code and exit
             # status stay the author's (#547)
-            self._scrub(exc, value, values)
+            spellings = self._secret_spellings(value, values)
+            crashed.update(spellings)
+            self._scrub(exc, spellings)
             raise
 
     def _secret_spellings(self, raw: dict[str, object], built: dict[str, object]) -> set[str]:
@@ -158,10 +162,9 @@ class RecordSpec:
                         spellings |= _spellings(given[f.name])
         return spellings | line_fragments(spellings, MIN_REDACTED)
 
-    def _scrub(self, exc: CliExit, raw: dict[str, object], built: dict[str, object]) -> None:
-        """Replace in ``exc``'s message, suggestion and context every spelling of the
-        record's secret-named fields' values"""
-        spellings = self._secret_spellings(raw, built)
+    def _scrub(self, exc: CliExit, spellings: set[str]) -> None:
+        """Replace in ``exc``'s message, suggestion and context every one of ``spellings``,
+        the record's secret-named fields' values"""
         if not spellings:
             return
         redact = replacer(spellings)
@@ -298,8 +301,8 @@ class Records(Iterator[object]):
         self._spec = spec
         self._warn = warn
         self._crashed = crashed
-        """Spellings of the secret fields of each record whose ``__post_init__`` crashed,
-        which the run redacts from ``HANDLER_CRASHED`` (#549)"""
+        """Spellings of the secret fields of each record that failed to build, which the
+        run redacts from ``HANDLER_CRASHED`` (#549) and stderr (#557)"""
         self._queue: deque[tuple[int, object]] = deque()
         self._ended = False
         self._events = 0
