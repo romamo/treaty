@@ -43,6 +43,8 @@ class ScalarArgs:
 
 
 def fallback(cmd: str, payload: Mapping[str, object]) -> object:
+    if "password" in payload:
+        raise ParseError("refused", suggestion=f"not {payload['password']}")
     raise ParseError("refused", suggestion=123)  # type: ignore[arg-type]
 
 
@@ -95,5 +97,13 @@ def test_a_phase1_error_whose_suggestion_is_not_text_is_invalid_exit(
 def test_a_text_suggestion_from_post_init_is_still_redacted() -> None:
     code, lines, err = run(["post", "--password-from-env", "PW", "--mode", "text"])
     assert code == 2 and SECRET not in "".join(lines) + err
+    error = json.loads(lines[0])["error"]
+    assert error["code"] == "ARG_ERROR" and error["suggestion"] == "not [REDACTED]"
+
+
+def test_a_text_suggestion_from_exec_fallback_is_redacted() -> None:
+    line = json.dumps({"_cmd": "old", "password": SECRET})
+    _, lines, err = run(["exec"], line + "\n")
+    assert SECRET not in "".join(lines) + err
     error = json.loads(lines[0])["error"]
     assert error["code"] == "ARG_ERROR" and error["suggestion"] == "not [REDACTED]"
