@@ -181,3 +181,35 @@ def test_concurrent_runs_keep_their_own_forgotten_awaits() -> None:
     assert len({name for [names] in reported for name in names}) == 20
     assert all(e["warnings"] == [] for e in results["clean"])
     assert warnings.showwarning is before
+
+
+def test_a_run_whose_hook_was_taken_off_does_not_keep_the_next_runs_hook() -> None:
+    """#556: a run still in its handler, such as one a timeout abandoned, whose hook a
+    ``catch_warnings`` took off as it exited, keeps no later run's hook installed"""
+    app = App("aio", version="1.0.0")
+    entered, release = threading.Event(), threading.Event()
+
+    @app.command("held", description="Held", danger_level="safe", exit_codes=())
+    def held(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        entered.set()
+        release.wait(10)
+        return {}
+
+    @app.command("quick", description="Quick", danger_level="safe", exit_codes=())
+    def quick(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        return {}
+
+    before = warnings.showwarning
+    thread = threading.Thread(target=app.call, args=("held", {}))
+    try:
+        # As pytest does around each test: the hook in place at the exit is put back
+        with warnings.catch_warnings():
+            thread.start()
+            assert entered.wait(10)
+        assert warnings.showwarning is before
+        assert app.call("quick", {}).to_json()["ok"] is True
+        assert warnings.showwarning is before
+    finally:
+        release.set()
+        thread.join()
+    assert warnings.showwarning is before

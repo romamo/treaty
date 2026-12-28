@@ -7,7 +7,10 @@ once for the process: the wrapper notes the coroutine's name in the run that is 
 in the warning's context, then writes the warning as before. A run's notes live in a
 context variable, so concurrent runs on threads never see each other's, and the filters
 are never swapped, so this is safe without context-aware warnings too. The wrapper is
-taken off as the last run ends, unless another hook was put over it meanwhile.
+taken off as the last run that entered under it ends, unless another hook was put over
+it meanwhile. Each wrapper counts its own runs: a run still in its handler, such as one
+a timeout abandoned, whose wrapper a ``catch_warnings`` took off keeps no later
+wrapper on (#556).
 
 Caught: a coroutine freed while the handler runs, on its thread or, for an async
 handler, on the run's loop in the handler's context, such as one called as a bare
@@ -39,18 +42,19 @@ _seen: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
 """The names noted for the run current in this context; None outside a handler call"""
 
 _lock = threading.Lock()
-_runs = 0
-_hook: _Hook | None = None
+"""Held while a run enters or leaves a hook"""
 
 
 class _Hook:
     """The ``warnings.showwarning`` that notes a never-awaited coroutine, then hands the
     warning on to the hook it replaced"""
 
-    __slots__ = ("previous",)
+    __slots__ = ("previous", "runs")
 
     def __init__(self, previous: Callable[..., object]) -> None:
         self.previous = previous
+        self.runs = 0
+        """The runs that entered under this hook and are still in their handler"""
 
     def __call__(
         self,
@@ -69,26 +73,25 @@ class _Hook:
         self.previous(message, category, filename, lineno, file, line)
 
 
-def _enter() -> None:
-    global _runs, _hook
+def _enter() -> _Hook:
+    """The hook in place, joined, or a new one put over the current hook"""
     with _lock:
-        _runs += 1
         current = warnings.showwarning
         if isinstance(current, _Hook):
-            _hook = current
+            hook = current
         else:
-            _hook = _Hook(current)
-            warnings.showwarning = _hook
+            hook = _Hook(current)
+            warnings.showwarning = hook
+        hook.runs += 1
+        return hook
 
 
-def _leave() -> None:
-    global _runs, _hook
+def _leave(hook: _Hook) -> None:
+    """Leave ``hook``; the last of its runs takes it off, unless it is no longer in place"""
     with _lock:
-        _runs -= 1
-        if _runs == 0 and _hook is not None:
-            if warnings.showwarning is _hook:
-                warnings.showwarning = _hook.previous  # type: ignore[assignment]
-            _hook = None
+        hook.runs -= 1
+        if hook.runs == 0 and warnings.showwarning is hook:
+            warnings.showwarning = hook.previous  # type: ignore[assignment]
 
 
 def watched[T](call: Callable[[], T], ctx: Ctx) -> T:
@@ -97,11 +100,11 @@ def watched[T](call: Callable[[], T], ctx: Ctx) -> T:
     stay as the handler made them."""
     seen: list[str] = []
     token = _seen.set(seen)
-    _enter()
+    hook = _enter()
     try:
         result = call()
     finally:
-        _leave()
+        _leave(hook)
         _seen.reset(token)
     if seen:
         names = sorted(set(seen))
