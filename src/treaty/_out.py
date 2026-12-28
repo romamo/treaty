@@ -125,7 +125,8 @@ class External:
 def holds_external(value: object) -> bool:
     """``value`` is, or holds at any depth a JSON walk reaches, a ``treaty.External``:
     where nothing masks and tags it, its text would reach the agent as ``External(...)``.
-    A container met again inside itself is not walked again (#595)"""
+    A container met again inside itself is not walked again (#595). A mapping's keys
+    count too: a JSON walk writes each key as its text (#611)"""
     return _holds_external(value, 0, frozenset())
 
 
@@ -137,8 +138,12 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
     inner = _entered(value, path)
     if inner is None:
         return False
-    items = value.values() if isinstance(value, Mapping) else value
-    return any(_holds_external(v, depth + 1, inner) for v in items)
+    if isinstance(value, Mapping):
+        return any(
+            _holds_external(k, depth + 1, inner) or _holds_external(v, depth + 1, inner)
+            for k, v in value.items()
+        )
+    return any(_holds_external(v, depth + 1, inner) for v in value)
 
 
 def is_binary(value: object) -> bool:
