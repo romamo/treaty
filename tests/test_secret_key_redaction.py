@@ -4,6 +4,7 @@ that redact to the same text both stay, the later one suffixed, never one droppe
 
 import io
 import json
+from collections import namedtuple
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -194,3 +195,45 @@ def test_a_tuple_value_is_redacted_as_a_list_is_and_stays_a_tuple() -> None:
     assert redacted(value, redact) == expected
     assert type(scrub("", (WORD,), redact)) is tuple
     assert type(redacted((WORD,), redact)) is tuple
+
+
+Pair = namedtuple("Pair", "token n")
+
+
+class Two(tuple[object, ...]):
+    """A tuple subclass that is no namedtuple"""
+
+
+def test_a_tuple_subclass_value_is_redacted() -> None:
+    """A namedtuple stays one, any other tuple subclass becomes a list (#568)"""
+    for walk in (lambda v: scrub("", v, redact), lambda v: redacted(v, redact)):
+        shown = walk({"pair": Pair(WORD, PIN), "two": Two((f"x-{WORD}", 1))})
+        assert shown == {
+            "pair": Pair("[REDACTED]", "[REDACTED]"),
+            "two": ["x-[REDACTED]", 1],
+        }
+        assert isinstance(shown, dict) and type(shown["pair"]) is Pair
+        clean = Two(("plain", 1))
+        assert walk(clean) is clean  # nothing to hide: a scalar's serialize= still owns it
+
+
+class PairFallback:
+    """An exec_fallback refusing with a namedtuple that holds the secret in its context"""
+
+    def __call__(self, cmd: str, payload: Mapping[str, object]) -> object:
+        raise ParseError("bad", context={"pair": Pair(payload["password"], 1)})
+
+
+def test_a_namedtuple_in_an_exec_fallback_context_is_redacted() -> None:
+    out = io.StringIO()
+    line = {"_cmd": "old", "password": WORD}
+    App("bean", version="1.0.0", exec_fallback=PairFallback()).run(
+        ["exec"],
+        stdin=io.StringIO(json.dumps(line) + "\n"),
+        stdout=out,
+        stderr=io.StringIO(),
+        env={},
+        isatty=False,
+    )
+    assert WORD not in out.getvalue()
+    assert json.loads(out.getvalue())["error"]["context"] == {"pair": ["[REDACTED]", 1]}
