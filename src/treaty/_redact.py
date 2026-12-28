@@ -111,7 +111,7 @@ def redacted(value: object, redact: Callable[[str], str]) -> object:
 def _redacted(value: object, redact: Callable[[str], str], path: frozenset[int]) -> object:
     if isinstance(value, str):
         return redact(value)
-    if not isinstance(value, (dict, list, tuple)):
+    if not isinstance(value, _CONTAINERS):
         return _number(value, redact)
     inner = _entered(value, path)
     if inner is None:
@@ -120,7 +120,22 @@ def _redacted(value: object, redact: Callable[[str], str], path: frozenset[int])
         return _keyed(((k, _redacted(v, redact, inner)) for k, v in value.items()), redact)
     if isinstance(value, list):
         return [_redacted(v, redact, inner) for v in value]
+    if isinstance(value, (set, frozenset)):
+        old = list(value)
+        return _set(value, old, [_redacted(v, redact, inner) for v in old])
     return _tuple(value, [_redacted(v, redact, inner) for v in value])
+
+
+_CONTAINERS = (dict, list, tuple, set, frozenset)
+
+
+def _set(value: set[object] | frozenset[object], old: list[object], items: list[object]) -> object:
+    """A set with its items redacted (#573): left as it is with nothing to hide, so a
+    scalar's ``serialize=`` still gets it, else a list of the redacted items sorted by
+    their text, since two may now be equal and a set has no order of its own"""
+    if _kept(items, old):
+        return value
+    return sorted(items, key=str)
 
 
 def _tuple(value: tuple[object, ...], items: list[object]) -> object:
@@ -233,7 +248,7 @@ def _scrub(key: str, value: object, redact: Callable[[str], str], path: frozense
         return REDACTED
     if isinstance(value, str):
         return redact(value)
-    if not isinstance(value, (dict, list, tuple)):
+    if not isinstance(value, _CONTAINERS):
         return _number(value, redact)
     inner = _entered(value, path)
     if inner is None:
@@ -242,6 +257,9 @@ def _scrub(key: str, value: object, redact: Callable[[str], str], path: frozense
         return _scrub_fields(value, redact, inner)
     if isinstance(value, list):
         return [_scrub("", v, redact, inner) for v in value]
+    if isinstance(value, (set, frozenset)):
+        old = list(value)
+        return _set(value, old, [_scrub("", v, redact, inner) for v in old])
     # its shape stays, as redacted's does (#562, #568)
     return _tuple(value, [_scrub("", v, redact, inner) for v in value])
 
