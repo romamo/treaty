@@ -3955,15 +3955,21 @@ def _fallback_context(
     return cast(dict[str, object], redacted(scrubbed, redact))
 
 
-def _named_secrets(value: object, name: str = "") -> list[object]:
-    """The scalar values under a credential name, at any depth"""
-    if isinstance(value, Mapping):
-        return [s for k, v in value.items() for s in _named_secrets(v, str(k))]
-    if isinstance(value, list):
-        return [s for v in value for s in _named_secrets(v, name)]
-    if name and secret_name(name) and value is not None and not isinstance(value, bool):
-        return [value]
-    return []
+def _named_secrets(value: object) -> list[object]:
+    """The scalar values under a credential name, at any depth. Walked with a stack, not
+    recursion: a line may nest as deep as ``json.loads`` accepts (#588), and no depth may
+    be skipped, since a command's data and an error's message are written uncut"""
+    found: list[object] = []
+    stack: list[tuple[str, object]] = [("", value)]
+    while stack:
+        name, item = stack.pop()
+        if isinstance(item, Mapping):
+            stack.extend((str(k), v) for k, v in item.items())
+        elif isinstance(item, list):
+            stack.extend((name, v) for v in item)
+        elif name and secret_name(name) and item is not None and not isinstance(item, bool):
+            found.append(item)
+    return found
 
 
 def _warned(envelope: Envelope, code: str, message: str, command: Command) -> Envelope:
