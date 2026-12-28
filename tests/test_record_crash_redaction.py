@@ -4,6 +4,7 @@ its timeout (#557)"""
 
 import io
 import json
+import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -112,6 +113,38 @@ def test_a_short_secret_does_not_blank_unrelated_text() -> None:
     # A one-letter token would replace every "o" in the message; it is left as it is
     answer = crashed(["count"], {"user": "ann", "api_token": "o"}, "json")
     assert "raised ValueError: token o of ann too short" in answer
+
+
+@dataclass(frozen=True, slots=True)
+class Exiting:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        sys.exit(f"token {self.api_token} of {self.user} rejected")
+
+
+def test_a_record_calling_sys_exit_redacts_its_secret_fields() -> None:
+    # SystemExit is no Exception, and HANDLER_CRASHED answers it too (#557)
+    app = App("exits", version="1.0.0")
+
+    @app.command("count", description="Count logins", danger_level="safe", exit_codes=(),
+                 stdin_records=Exiting)  # fmt: skip
+    def count(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        return {"count": sum(1 for _ in ctx.stdin_records)}
+
+    out, err = io.StringIO(), io.StringIO()
+    code = app.run(
+        ["count"],
+        stdin=io.StringIO(json.dumps({"user": "ann", "api_token": SECRET}) + "\n"),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    assert code == 1
+    assert SECRET not in out.getvalue() + err.getvalue()
+    assert "SystemExit: token [REDACTED] of ann rejected" in err.getvalue()
 
 
 def test_a_crashing_record_without_secret_fields_keeps_its_message() -> None:
