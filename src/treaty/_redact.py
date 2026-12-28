@@ -111,7 +111,7 @@ def _tuple(value: tuple[object, ...], items: list[object]) -> object:
     its own refuses the redacted items: the error being reported is still written"""
     if type(value) is tuple:
         return tuple(items)
-    if items == list(value):
+    if _kept(items, list(value)):
         return value
     make = getattr(type(value), "_make", None)
     if callable(make) and hasattr(type(value), "_fields"):
@@ -120,6 +120,29 @@ def _tuple(value: tuple[object, ...], items: list[object]) -> object:
         except Exception:  # noqa: BLE001 - a namedtuple's own _make is user code
             return items
     return items
+
+
+def _kept(new: object, old: object) -> bool:
+    """Whether redacting ``old`` gave ``new`` with nothing taken out, told without an
+    item's own ``__eq__``, which may say it equals anything or raise. What redaction leaves
+    as it is comes back as the same object, a string or container as an equal copy"""
+    if new is old:
+        return True
+    if isinstance(old, str):
+        return type(new) is str and str.__eq__(new, old) is True
+    if isinstance(old, list) or type(old) is tuple:
+        kind = list if isinstance(old, list) else tuple
+        return type(new) is kind and len(new) == len(old) and all(map(_kept, new, old, strict=True))
+    if isinstance(old, dict):
+        return (
+            type(new) is dict
+            and len(new) == len(old)
+            and all(
+                _kept(nk, ok) and _kept(nv, ov)
+                for (nk, nv), (ok, ov) in zip(new.items(), old.items(), strict=True)
+            )
+        )
+    return False
 
 
 def _number(value: object, redact: Callable[[str], str]) -> object:

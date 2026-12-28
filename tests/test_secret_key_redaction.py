@@ -255,6 +255,32 @@ class CheckedFallback:
         raise ParseError("bad", context={"pair": Checked(payload["password"], 1)})
 
 
+class Loose(tuple[object, ...]):
+    """A tuple subclass whose ``__eq__`` says it equals anything"""
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    __hash__ = tuple.__hash__
+
+
+class Strict(tuple[object, ...]):
+    """A tuple subclass whose ``__eq__`` reads an attribute a list does not have"""
+
+    def __eq__(self, other: object) -> bool:
+        return bool(self.real == other.real)  # type: ignore[attr-defined]
+
+    __hash__ = tuple.__hash__
+
+
+def test_a_tuple_subclass_is_redacted_without_its_items_eq() -> None:
+    # Whether anything was redacted is not asked of an item's own __eq__: one that says it
+    # equals anything kept the secret, one that raises lost the envelope (#568)
+    for walk in (lambda v: scrub("", v, redact), lambda v: redacted(v, redact)):
+        assert walk(Two((Loose((WORD,)),))) == [["[REDACTED]"]]
+        assert walk(Two((Strict((WORD,)),))) == [["[REDACTED]"]]
+
+
 def test_a_namedtuple_whose_make_raises_is_still_redacted_in_the_envelope() -> None:
     # The class's own _make is user code: any error from it falls back to a list, and the
     # envelope is still written (#568)
