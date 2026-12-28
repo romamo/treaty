@@ -304,6 +304,35 @@ def test_a_null_inside_a_mistyped_secret_does_not_redact_every_none(token: objec
     assert "previous run is None, [None], [True] [[True]] [False, None]" in err.getvalue()
 
 
+@pytest.mark.parametrize("leaf", ["true", '"hunter22"'])
+def test_a_deeply_nested_secret_value_fails_record_invalid(leaf: str) -> None:
+    # Telling an array of only booleans from a secret walks it without recursion, so an
+    # array nested deeper than the recursion limit still fails RECORD_INVALID (#569)
+    app = App("flags", version="1.0.0")
+
+    @app.command("scan", description="Scan logins", danger_level="safe",
+                 exit_codes=(), stdin_records=Login)  # fmt: skip
+    def scan(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        try:
+            next(ctx.stdin_records)
+        except CliExit as exc:
+            ctx.log(f"skipped: {exc.message}")
+        return {"count": 0}
+
+    deep = "[" * 5000 + leaf + "]" * 5000
+    err = io.StringIO()
+    code = app.run(
+        ["scan", "-v"],
+        stdin=io.StringIO('{"user": "ann", "api_token": ' + deep + "}\n"),
+        stdout=io.StringIO(),
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    assert code == 0, err.getvalue()
+    assert "skipped: line 1: 'api_token' expects a string" in err.getvalue()
+
+
 def test_a_redactor_made_before_a_record_fails_redacts_its_secrets_after() -> None:
     # A held handler thread's redactor is made before the handler reads a record (#557)
     learned: set[str] = set()
