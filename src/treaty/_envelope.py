@@ -6,6 +6,7 @@ import dataclasses
 import json
 import math
 import re
+import sys
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
@@ -31,6 +32,12 @@ class NodeBudget:
     two walks on two threads never share it"""
 
     left: int = MAX_NODES
+
+    @classmethod
+    def unbounded(cls) -> NodeBudget:
+        """A budget no walk spends: a command's data is never cut, only an error's
+        context and the diagnostics beside it"""
+        return cls(sys.maxsize)
 
     def spent(self) -> bool:
         """Take one value from the budget: True once there was none left to take"""

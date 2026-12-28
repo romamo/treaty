@@ -130,8 +130,10 @@ def redacted(
 
 
 def _budget(cut: bool) -> NodeBudget:
-    """A new walk's node budget: none to spend when ``cut`` is off, for a command's data"""
-    return NodeBudget() if cut else NodeBudget(sys.maxsize)
+    """A new walk's node budget. With ``cut`` off, for a command's data (the
+    ``exec_fallback`` result, the entries ``audit-log`` reads back), one no walk spends:
+    data is never cut, only an error's context and the diagnostics beside it"""
+    return NodeBudget() if cut else NodeBudget.unbounded()
 
 
 def _redacted(

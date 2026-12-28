@@ -2042,6 +2042,15 @@ def test_secret_field_values_are_redacted_in_all_audit_log_query_results(tmp_pat
     assert found[1]["args"] == {"password": "[REDACTED]"}
 
 
+def test_an_entry_past_the_context_budget_is_read_back_in_full(tmp_path: Path) -> None:
+    """The audit-log command's entries are its data, which the #598 budget never cuts"""
+    old_entry(tmp_path, args={"ids": list(range(20_000)), "password": "plain"})
+    code, lines = query(tmp_path, [])
+    assert code == 0
+    (found,) = events(lines)
+    assert found["args"] == {"ids": list(range(20_000)), "password": "[REDACTED]"}
+
+
 def test_limit_100_returns_the_newest_100_oldest_first(tmp_path: Path) -> None:
     for n in range(120):
         old_entry(tmp_path, timestamp=f"2099-01-01T00:{n // 60:02d}:{n % 60:02d}Z", n=n)
