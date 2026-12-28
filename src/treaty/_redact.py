@@ -15,7 +15,7 @@ import threading
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from typing import cast
 
-from ._envelope import UNPRINTABLE, printed, strip_7bit_escapes, strip_escapes
+from ._envelope import _MAX_DEPTH, UNPRINTABLE, printed, strip_7bit_escapes, strip_escapes
 
 REDACTED = "[REDACTED]"
 MIN_REDACTED = 4
@@ -94,11 +94,15 @@ NAME_CONTEXT = frozenset(
 
 CYCLE = "[CYCLE]"
 """A container met again inside itself, where a walk cuts the cycle (#580)"""
+CUT = "..."
+"""What a walk writes past ``json_safe``'s depth limit in place of the rest, as it does
+(#584): a value is never read deeper than the envelope shows it"""
 
 
 def _entered(value: object, path: frozenset[int]) -> frozenset[int] | None:
     """``path``, the ids of the containers from the root down, with ``value`` added; None
-    when ``value`` is already on it, a cycle. One object reached by two paths is no cycle"""
+    when ``value`` is already on it, a cycle. One object reached by two paths is no cycle.
+    No id is on it twice, so its size is the depth of what it leads to"""
     if id(value) in path:
         return None
     return path | {id(value)}
@@ -107,11 +111,14 @@ def _entered(value: object, path: frozenset[int]) -> frozenset[int] | None:
 def redacted(value: object, redact: Callable[[str], str]) -> object:
     """A JSON value with the run's secret values replaced: in every string, and a number
     equal to a numeric secret (#258), mapping keys included (#262). A container that holds
-    itself becomes ``[CYCLE]`` where it comes back (#580)"""
+    itself becomes ``[CYCLE]`` where it comes back (#580), and what lies deeper than
+    ``json_safe``'s limit becomes ``...`` (#584)"""
     return _redacted(value, redact, frozenset())
 
 
 def _redacted(value: object, redact: Callable[[str], str], path: frozenset[int]) -> object:
+    if len(path) > _MAX_DEPTH:  # one id per container above, so its size is the depth
+        return CUT
     if isinstance(value, str):
         return redact(value)
     if not isinstance(value, _CONTAINERS):
@@ -288,11 +295,14 @@ def scrub(key: str, value: object, redact: Callable[[str], str] = _unchanged) ->
     """A JSON value on its way to a log or stderr: ``[REDACTED]`` under a secret name at
     any depth, and ``redact`` applied to every other string and number. The single entry point the
     audit log (REQ-O-030) must call. A container that holds itself becomes ``[CYCLE]``
-    where it comes back (#580)"""
+    where it comes back (#580), and what lies deeper than ``json_safe``'s limit becomes
+    ``...`` (#584)"""
     return _scrub(key, value, redact, frozenset())
 
 
 def _scrub(key: str, value: object, redact: Callable[[str], str], path: frozenset[int]) -> object:
+    if len(path) > _MAX_DEPTH:  # one id per container above, so its size is the depth
+        return CUT
     if secret_name(key):
         return REDACTED
     if isinstance(value, str):
