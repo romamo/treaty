@@ -146,6 +146,10 @@ def build() -> App:
     def public(args: NoArgs, ctx: Ctx) -> dict[str, list[object]]:
         return {"public_key": [PRIVATE, {"v": TOK}], "ssh_key": [ED25519, {"v": TOK}]}
 
+    @app.command("nested", description="Nested", danger_level="safe", exit_codes=())
+    def nested(args: NoArgs, ctx: Ctx) -> dict[str, list[object]]:
+        return {"token": [TOK, [TOK], {"v": [TOK]}], "access_token": [[TOK]]}
+
     return app
 
 
@@ -287,6 +291,15 @@ def test_a_mixed_list_follows_the_public_key_rule_as_a_list_of_strings_does() ->
     _, env = envelope(["public"])
     assert env["data"]["public_key"] == ["[KEY: -----BEG...]", {"v": TOK}]
     assert env["data"]["ssh_key"] == [ED25519, {"v": TOK}]
+
+
+def test_an_array_nested_in_a_credential_named_array_masks_its_text_by_the_key() -> None:
+    # [TOK] in "token" has no key of its own: its text is still the token's
+    _, env = envelope(["nested"])
+    assert env["data"] == {
+        "token": [TOK_MASKED, [TOK_MASKED], {"v": [TOK]}],
+        "access_token": [[TOK_MASKED]],
+    }
 
 
 def test_a_destructive_preview_refused_without_confirmation_masks_its_data() -> None:
