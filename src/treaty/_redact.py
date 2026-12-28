@@ -250,6 +250,24 @@ def replacer(spellings: Collection[str]) -> Callable[[str], str]:
     return redact
 
 
+def growing_replacer(fixed: Collection[str], learned: set[str]) -> Callable[[str], str]:
+    """``replacer`` of ``fixed`` and ``learned``, a set the run adds to as it goes, such as
+    the secret spellings of each ``stdin_records=`` record that failed to build (#557).
+    Rebuilt when ``learned`` grows, so a spelling learned after this was made, on another
+    thread too, is replaced from then on"""
+    built = (0, replacer(fixed))
+
+    def redact(text: str) -> str:
+        nonlocal built
+        current = built
+        if len(learned) != current[0]:
+            seen = frozenset(learned)  # one copy, while another thread may add to it
+            current = built = (len(seen), replacer({*fixed, *seen}))
+        return current[1](text)
+
+    return redact
+
+
 def line_fragments(spellings: Collection[str], shortest: int) -> set[str]:
     """Each line of a multi-line secret, at least ``shortest`` long: a streamed child's
     output, printed text, and what reaches descriptor 1 go to stderr line by line, where

@@ -274,6 +274,7 @@ from ._redact import (
     NAME_CONTEXT,
     OMITTED,
     REDACTED,
+    growing_replacer,
     line_fragments,
     mask_credentials,
     masking,
@@ -4534,8 +4535,9 @@ class _Run:
         self.provided_secrets: list[object] = []
         """The values of a provided tool call's secret properties (#240)"""
         self.record_secrets: set[str] = set()
-        """Spellings of the secret-named fields of each ``stdin_records=`` record whose
-        ``__post_init__`` crashed, redacted from ``HANDLER_CRASHED`` and its traceback (#549)"""
+        """Spellings of the secret-named fields of each ``stdin_records=`` record that
+        failed to build, redacted wherever the run's secret values are: ``HANDLER_CRASHED``
+        (#549), stderr logging and tracebacks (#557)"""
         self.provided_call: tuple[str, Mapping[str, object], bool] | None = None
         """The tool name and arguments of a provided MCP tool's call (#240), which its
         audit entry lists in place of the synthetic command's empty arguments"""
@@ -4938,7 +4940,7 @@ class _Run:
             child_log=functools.partial(self._child_line, command, args, mode)
             if command.child_log
             else None,
-            secrets=functools.partial(self._secret_spellings, command, args),
+            secrets=lambda: self._secret_spellings(command, args) | frozenset(self.record_secrets),
         )
         if not supports(command.platform, sys.platform):
             self._warn(
@@ -7304,8 +7306,10 @@ class _Run:
             self.err.write(f"{where}; recorded, but pruning expired records failed: {exc}\n")
 
     def _redactor(self, command: Command, args: object) -> Callable[[str], str]:
-        """Replace every spelling of the run's secret values, one an escape splits too"""
-        return replacer(self._secret_spellings(command, args))
+        """Replace every spelling of the run's secret values, one an escape splits too, and
+        those of each ``stdin_records=`` record that failed to build, learned as the
+        handler reads them, after this redactor was made too (#557)"""
+        return growing_replacer(self._secret_spellings(command, args), self.record_secrets)
 
     def _secret_spellings(self, command: Command, args: object) -> set[str]:
         """Every spelling of the run's secret values, the secret arguments' and
@@ -7561,7 +7565,7 @@ class _Run:
         so every exit still carries an envelope. Secret argument values are redacted in both,
         and so are the secret fields of a record whose ``__post_init__`` crashed (#549).
         ``sys.exit()`` counts: a handler ends a run by returning or raising ``Exit``."""
-        redact = replacer(self._secret_spellings(command, args) | self.record_secrets)
+        redact = self._redactor(command, args)
         if self.trace_id is not None:
             self.err.write(f"{self.app.name}: {command.path} crashed{self._trace_suffix()}\n")
         self.err.write(_traceback(exc, redact))
