@@ -2,6 +2,7 @@
 
 import io
 import json
+from collections import namedtuple
 from dataclasses import dataclass
 
 import pytest
@@ -224,3 +225,80 @@ def test_a_tuple_in_an_exit_from_a_records_post_init_is_redacted(fmt: str) -> No
     assert SECRET not in out.getvalue() + err.getvalue()
     if fmt == "json":
         assert json.loads(out.getvalue())["error"]["context"]["pair"] == ["[REDACTED]", 1]
+
+
+Pair = namedtuple("Pair", "token n")
+
+
+class Two(tuple[object, ...]):
+    """A tuple subclass that is no namedtuple"""
+
+
+@dataclass(frozen=True, slots=True)
+class Subclassed:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT(
+            f"{self.user} is revoked",
+            code="TOKEN_REVOKED",
+            context={
+                "pair": Pair(self.api_token, 1),
+                "two": Two((self.api_token, 2)),
+                "clean": Two((self.user, 3)),
+            },
+        )
+
+
+def subclassed_app(*, scalars: bool) -> App:
+    app = App("subclassed", version="1.0.0")
+    if scalars:
+        app.scalar(Pair, parse=Pair._make, serialize=lambda v: f"pair:{v.token}|{v.n}")
+        app.scalar(Two, parse=Two, serialize=lambda v: "two:" + "|".join(map(str, v)))
+
+    @app.command("count", description="Count logins", danger_level="safe",
+                 exit_codes=("CONFLICT",), stdin_records=Subclassed)  # fmt: skip
+    def count(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        return {"count": sum(1 for _ in ctx.stdin_records)}
+
+    return app
+
+
+def run_subclassed(fmt: str, *, scalars: bool) -> tuple[str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    stdin = json.dumps({"user": "ann", "api_token": SECRET}) + "\n"
+    subclassed_app(scalars=scalars).run(
+        ["count", "--format", fmt],
+        stdin=io.StringIO(stdin),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    return out.getvalue(), err.getvalue()
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_tuple_subclass_in_an_exit_from_a_records_post_init_is_redacted(fmt: str) -> None:
+    # A namedtuple's and any other tuple subclass's items are redacted (#568)
+    out, err = run_subclassed(fmt, scalars=False)
+    assert SECRET not in out + err
+    if fmt == "json":
+        assert json.loads(out)["error"]["context"] == {
+            "pair": ["[REDACTED]", 1],
+            "two": ["[REDACTED]", 2],
+            "clean": ["ann", 3],
+        }
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_scalar_tuple_subclass_still_serializes_through_its_scalar(fmt: str) -> None:
+    # A namedtuple stays one, so its serialize= runs on the redacted items; a subclass
+    # with nothing to hide reaches its serialize= as it is (#568)
+    out, err = run_subclassed(fmt, scalars=True)
+    assert SECRET not in out + err
+    if fmt == "json":
+        context = json.loads(out)["error"]["context"]
+        assert context["pair"] == "pair:[REDACTED]|1"
+        assert context["clean"] == "two:ann|3"

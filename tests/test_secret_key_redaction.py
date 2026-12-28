@@ -4,7 +4,8 @@ that redact to the same text both stay, the later one suffixed, never one droppe
 
 import io
 import json
-from collections.abc import Mapping
+from collections import namedtuple
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -194,3 +195,137 @@ def test_a_tuple_value_is_redacted_as_a_list_is_and_stays_a_tuple() -> None:
     assert redacted(value, redact) == expected
     assert type(scrub("", (WORD,), redact)) is tuple
     assert type(redacted((WORD,), redact)) is tuple
+
+
+Pair = namedtuple("Pair", "token n")
+
+
+class Two(tuple[object, ...]):
+    """A tuple subclass that is no namedtuple"""
+
+
+def test_a_tuple_subclass_value_is_redacted() -> None:
+    """A namedtuple stays one, any other tuple subclass becomes a list (#568)"""
+    for walk in (lambda v: scrub("", v, redact), lambda v: redacted(v, redact)):
+        shown = walk({"pair": Pair(WORD, PIN), "two": Two((f"x-{WORD}", 1))})
+        assert shown == {
+            "pair": Pair("[REDACTED]", "[REDACTED]"),
+            "two": ["x-[REDACTED]", 1],
+        }
+        assert isinstance(shown, dict) and type(shown["pair"]) is Pair
+        clean = Two(("plain", 1))
+        assert walk(clean) is clean  # nothing to hide: a scalar's serialize= still owns it
+
+
+class PairFallback:
+    """An exec_fallback refusing with a namedtuple that holds the secret in its context"""
+
+    def __call__(self, cmd: str, payload: Mapping[str, object]) -> object:
+        raise ParseError("bad", context={"pair": Pair(payload["password"], 1)})
+
+
+def test_a_namedtuple_in_an_exec_fallback_context_is_redacted() -> None:
+    out = io.StringIO()
+    line = {"_cmd": "old", "password": WORD}
+    App("bean", version="1.0.0", exec_fallback=PairFallback()).run(
+        ["exec"],
+        stdin=io.StringIO(json.dumps(line) + "\n"),
+        stdout=out,
+        stderr=io.StringIO(),
+        env={},
+        isatty=False,
+    )
+    assert WORD not in out.getvalue()
+    assert json.loads(out.getvalue())["error"]["context"] == {"pair": ["[REDACTED]", 1]}
+
+
+class Checked(Pair):
+    """A namedtuple whose own ``_make`` refuses a token it did not issue"""
+
+    @classmethod
+    def _make(cls, iterable: Iterable[object]) -> Checked:
+        items = list(iterable)
+        if not str(items[0]).startswith("sk_"):
+            raise ValueError("not a token")
+        return cls(*items)
+
+
+class CheckedFallback:
+    def __call__(self, cmd: str, payload: Mapping[str, object]) -> object:
+        raise ParseError("bad", context={"pair": Checked(payload["password"], 1)})
+
+
+class Loose(tuple[object, ...]):
+    """A tuple subclass whose ``__eq__`` says it equals anything"""
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    __hash__ = tuple.__hash__
+
+
+class Strict(tuple[object, ...]):
+    """A tuple subclass whose ``__eq__`` reads an attribute a list does not have"""
+
+    def __eq__(self, other: object) -> bool:
+        return bool(self.real == other.real)  # type: ignore[attr-defined]
+
+    __hash__ = tuple.__hash__
+
+
+def test_a_tuple_subclass_is_redacted_without_its_items_eq() -> None:
+    # Whether anything was redacted is not asked of an item's own __eq__: one that says it
+    # equals anything kept the secret, one that raises lost the envelope (#568)
+    for walk in (lambda v: scrub("", v, redact), lambda v: redacted(v, redact)):
+        assert walk(Two((Loose((WORD,)),))) == [["[REDACTED]"]]
+        assert walk(Two((Strict((WORD,)),))) == [["[REDACTED]"]]
+
+
+def test_a_namedtuple_whose_make_raises_is_still_redacted_in_the_envelope() -> None:
+    # The class's own _make is user code: any error from it falls back to a list, and the
+    # envelope is still written (#568)
+    out = io.StringIO()
+    line = {"_cmd": "old", "password": WORD}
+    App("bean", version="1.0.0", exec_fallback=CheckedFallback()).run(
+        ["exec"],
+        stdin=io.StringIO(json.dumps(line) + "\n"),
+        stdout=out,
+        stderr=io.StringIO(),
+        env={},
+        isatty=False,
+    )
+    assert WORD not in out.getvalue()
+    assert json.loads(out.getvalue())["error"]["context"] == {"pair": ["[REDACTED]", 1]}
+
+
+class Refusing(type):
+    """A metaclass whose ``__getattr__`` raises for any attribute its classes lack"""
+
+    def __getattr__(cls, name: str) -> object:
+        raise RuntimeError(f"no {name}")
+
+
+class Odd(tuple[object, ...], metaclass=Refusing):
+    """A tuple subclass asking whether it is a namedtuple runs its metaclass's code"""
+
+
+class OddFallback:
+    def __call__(self, cmd: str, payload: Mapping[str, object]) -> object:
+        raise ParseError("bad", context={"pair": Odd((payload["password"], 1))})
+
+
+def test_a_tuple_subclass_whose_metaclass_refuses_a_lookup_is_still_redacted() -> None:
+    # Looking up _make and _fields on the class is user code too: an error from it falls
+    # back to a list, and the envelope is still written (#568)
+    out = io.StringIO()
+    line = {"_cmd": "old", "password": WORD}
+    App("bean", version="1.0.0", exec_fallback=OddFallback()).run(
+        ["exec"],
+        stdin=io.StringIO(json.dumps(line) + "\n"),
+        stdout=out,
+        stderr=io.StringIO(),
+        env={},
+        isatty=False,
+    )
+    assert WORD not in out.getvalue()
+    assert json.loads(out.getvalue())["error"]["context"] == {"pair": ["[REDACTED]", 1]}

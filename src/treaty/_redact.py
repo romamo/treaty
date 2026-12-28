@@ -98,9 +98,53 @@ def redacted(value: object, redact: Callable[[str], str]) -> object:
         return _keyed(((k, redacted(v, redact)) for k, v in value.items()), redact)
     if isinstance(value, list):
         return [redacted(v, redact) for v in value]
-    if type(value) is tuple:  # its shape stays (#562); a subclass's constructor may differ
-        return tuple(redacted(v, redact) for v in value)
+    if isinstance(value, tuple):
+        return _tuple(value, [redacted(v, redact) for v in value])
     return _number(value, redact)
+
+
+def _tuple(value: tuple[object, ...], items: list[object]) -> object:
+    """A tuple with its items redacted. A plain tuple stays one (#562). A subclass with
+    nothing to hide is left as it is, so a scalar's ``serialize=`` still gets it; else a
+    namedtuple is rebuilt with ``_make``, and any other subclass, whose constructor may
+    take other arguments, becomes a list (#568), as does a namedtuple whose ``_make`` of
+    its own refuses the redacted items, or whose metaclass refuses the lookup of
+    ``_make`` or ``_fields``: the error being reported is still written"""
+    if type(value) is tuple:
+        return tuple(items)
+    if _kept(items, list(value)):
+        return value
+    cls = type(value)
+    try:
+        make = getattr(cls, "_make", None)
+        if callable(make) and hasattr(cls, "_fields"):
+            return make(items)
+    except Exception:  # noqa: BLE001 - _make, and a metaclass's attribute lookup, are user code
+        return items
+    return items
+
+
+def _kept(new: object, old: object) -> bool:
+    """Whether redacting ``old`` gave ``new`` with nothing taken out, told without an
+    item's own ``__eq__``, which may say it equals anything or raise. What redaction leaves
+    as it is comes back as the same object, a string or container as an equal copy"""
+    if new is old:
+        return True
+    if isinstance(old, str):
+        return type(new) is str and str.__eq__(new, old) is True
+    if isinstance(old, list) or type(old) is tuple:
+        kind = list if isinstance(old, list) else tuple
+        return type(new) is kind and len(new) == len(old) and all(map(_kept, new, old, strict=True))
+    if isinstance(old, dict):
+        return (
+            type(new) is dict
+            and len(new) == len(old)
+            and all(
+                _kept(nk, ok) and _kept(nv, ov)
+                for (nk, nv), (ok, ov) in zip(new.items(), old.items(), strict=True)
+            )
+        )
+    return False
 
 
 def _number(value: object, redact: Callable[[str], str]) -> object:
@@ -165,8 +209,8 @@ def scrub(key: str, value: object, redact: Callable[[str], str] = _unchanged) ->
         return scrub_fields(value, redact)
     if isinstance(value, list):
         return [scrub("", v, redact) for v in value]
-    if type(value) is tuple:  # its shape stays, as redacted's does (#562)
-        return tuple(scrub("", v, redact) for v in value)
+    if isinstance(value, tuple):  # its shape stays, as redacted's does (#562, #568)
+        return _tuple(value, [scrub("", v, redact) for v in value])
     if isinstance(value, str):
         return redact(value)
     return _number(value, redact)
