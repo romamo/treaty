@@ -1,0 +1,83 @@
+"""A container nested deeper than the envelope's depth limit in an error's context is
+redacted with the rest cut (#584): the envelope is still written, naming the error, the
+deep part as ``...``, the marker ``json_safe`` writes there."""
+
+import io
+import json
+from collections.abc import Callable, Mapping
+
+from treaty import App, ParseError
+from treaty._redact import redacted, scrub, scrub_fields
+
+WORD = "sk_live_abcdef"
+LEVELS = 5_000
+
+
+def redact(text: str) -> str:
+    return text.replace(WORD, "[REDACTED]")
+
+
+def nested(levels: int, inner: object) -> object:
+    """``inner`` inside ``levels`` lists, built without recursing"""
+    value = inner
+    for _ in range(levels):
+        value = [value]
+    return value
+
+
+def unrecursed[T](call: Callable[[], T]) -> T:
+    """``call``'s result; a RecursionError fails the test without its thousand frames,
+    which take pytest minutes to print"""
+    try:
+        return call()
+    except RecursionError:
+        raise AssertionError("RecursionError: the walk has no depth limit") from None
+
+
+class DeepList:
+    """An exec_fallback refusing with a list nested 5,000 levels, no cycle in it"""
+
+    def __call__(self, cmd: str, payload: Mapping[str, object]) -> object:
+        raise ParseError("bad", context={"deep": nested(LEVELS, payload["password"])})
+
+
+def test_a_deep_list_in_an_exec_fallback_context_is_cut_and_written() -> None:
+    out = io.StringIO()
+    line = {"_cmd": "old", "password": WORD}
+    app = App("bean", version="1.0.0", exec_fallback=DeepList())
+    code = unrecursed(
+        lambda: app.run(
+            ["exec"],
+            stdin=io.StringIO(json.dumps(line) + "\n"),
+            stdout=out,
+            stderr=io.StringIO(),
+            env={},
+            isatty=False,
+        )
+    )
+    assert code == 1  # exec's own exit code when a line failed
+    assert WORD not in out.getvalue()
+    envelope = json.loads(out.getvalue())
+    assert envelope["meta"]["exit_code"] == 2
+    assert envelope["error"]["code"] == "ARG_ERROR"
+    # The context is depth 0, as json_safe counts: 32 lists, then the cut
+    assert envelope["error"]["context"] == {"deep": nested(32, "...")}
+
+
+def cuts(walk: Callable[[object], object]) -> None:
+    deep = {"deep": nested(LEVELS, WORD)}
+    assert unrecursed(lambda: walk(deep)) == {"deep": nested(32, "...")}
+    assert walk(nested(32, WORD)) == nested(32, "[REDACTED]")
+    # The root is depth 0, so its 33rd list is at the limit, and only its item is cut
+    assert walk(nested(33, WORD)) == nested(33, "...")
+
+
+def test_the_walks_cut_past_the_depth_limit_and_keep_what_is_within_it() -> None:
+    cuts(lambda v: scrub("", v, redact))
+    cuts(lambda v: redacted(v, redact))
+    deep = {"deep": nested(LEVELS, WORD)}
+    assert unrecursed(lambda: scrub_fields(deep, redact)) == {"deep": nested(32, "...")}
+    # A field is depth 1, under its mapping
+    assert scrub_fields({"within": nested(31, WORD)}, redact) == {
+        "within": nested(31, "[REDACTED]")
+    }
