@@ -66,11 +66,27 @@ class Login:
         )
 
 
-def run_login(fmt: str) -> tuple[str, str]:
+@dataclass(frozen=True, slots=True)
+class CleanLogin:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT(
+            f"{self.user} is revoked",
+            code="TOKEN_REVOKED",
+            context={"items": {self.user}, "frozen": frozenset({self.user})},
+        )
+
+
+def run_login(fmt: str, record: type = Login, *, scalar: bool = False) -> tuple[str, str]:
     app = App("sets", version="1.0.0")
+    if scalar:
+        app.scalar(set, parse=set, serialize=lambda s: ",".join(sorted(s)))
+        app.scalar(frozenset, parse=frozenset, serialize=lambda s: ",".join(sorted(s)))
 
     @app.command("count", description="Count logins", danger_level="safe",
-                 exit_codes=("CONFLICT",), stdin_records=Login)  # fmt: skip
+                 exit_codes=("CONFLICT",), stdin_records=record)  # fmt: skip
     def count(args: NoArgs, ctx: Ctx) -> dict[str, int]:
         return {"count": sum(1 for _ in ctx.stdin_records)}
 
@@ -88,11 +104,49 @@ def run_login(fmt: str) -> tuple[str, str]:
 
 
 @pytest.mark.parametrize("fmt", ["json", "plain"])
-def test_a_set_in_an_exit_from_a_records_post_init_is_redacted(fmt: str) -> None:
+def test_a_set_in_an_exit_from_a_records_post_init_is_refused(fmt: str) -> None:
+    # A set in an Exit context is refused whatever it holds (#597): one holding a secret
+    # gets the clean one's INVALID_EXIT, and the secret is written nowhere
     out, err = run_login(fmt)
+    clean_out, clean_err = run_login(fmt, CleanLogin)
     assert SECRET not in out + err
-    if fmt == "json":
-        assert json.loads(out)["error"]["context"] == {
-            "items": [REDACTED],
-            "frozen": [REDACTED],
-        }
+    if fmt == "plain":
+        assert err == clean_err
+        assert err.startswith("sets: INVALID_EXIT: ")
+    else:
+        error = json.loads(out)["error"]
+        assert error == json.loads(clean_out)["error"]
+        assert error["code"] == "INVALID_EXIT"
+        assert "cannot serialize set" in error["message"]
+
+
+def test_a_registered_set_scalar_still_serializes_the_set() -> None:
+    # A registered scalar still takes the set, and what it writes is redacted (#597)
+    out, err = run_login("json", scalar=True)
+    assert SECRET not in out + err
+    assert json.loads(out)["error"]["context"] == {"items": REDACTED, "frozen": REDACTED}
+
+
+class Tags(set[object]):
+    """A set subclass"""
+
+
+@dataclass(frozen=True, slots=True)
+class TaggedLogin:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT(
+            f"{self.user} is revoked",
+            code="TOKEN_REVOKED",
+            context={"items": Tags({self.api_token})},
+        )
+
+
+def test_a_set_subclass_holding_a_secret_is_refused_under_its_own_name() -> None:
+    out, err = run_login("json", TaggedLogin)
+    assert SECRET not in out + err
+    error = json.loads(out)["error"]
+    assert error["code"] == "INVALID_EXIT"
+    assert "cannot serialize Tags" in error["message"]
