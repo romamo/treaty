@@ -218,3 +218,33 @@ def test_external_in_a_parse_error_or_input_required_is_invalid_exit_never_its_r
         env = json.loads(out.getvalue())
         assert code == 1 and env["error"]["code"] == "INVALID_EXIT", how
         assert "treaty.External" in env["error"]["message"]
+
+
+def test_external_as_a_context_key_is_invalid_exit_never_its_repr() -> None:
+    # A mapping's keys went unchecked: {External("secret"): 1} printed the key as
+    # "External(value='secret')" instead of answering INVALID_EXIT (#611)
+    app = App("runner", version="1.0.0")
+    app.exit_code("FAILED", 80, description="Failed", retryable=False, side_effects="none")
+    contexts: dict[str, dict] = {
+        "parse": {External("secret"): 1},
+        "arg": {External("secret"): 1},
+        "nested": {"a": {External("secret"): 1}},
+        "tuple": {"a": {("k", External("secret")): 1}},
+        "declared": {External("secret"): 1},
+    }
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=["FAILED"])
+    def go(args: How, ctx: Ctx) -> dict[str, str]:
+        context = contexts[args.how]
+        if args.how == "arg":
+            raise Exit.ARG_ERROR("bad", context=context)
+        if args.how == "declared":
+            raise Exit.FAILED("failed", context=context)
+        raise ParseError("bad value", context=context)
+
+    for how in contexts:
+        out = io.StringIO()
+        code = app.run(["go", "--how", how], stdout=out, stderr=io.StringIO(), env={})
+        assert "External(" not in out.getvalue() and "secret" not in out.getvalue(), how
+        env = json.loads(out.getvalue())
+        assert code == 1 and env["error"]["code"] == "INVALID_EXIT", how
