@@ -109,6 +109,7 @@ from ._deprecation import Deprecated
 from ._effect import affects_summary, effect_problem, is_preview
 from ._env import KNOWN, SESSION, STATE_DIR, app_var
 from ._envelope import (
+    _MAX_DEPTH,
     ENVELOPE_SCHEMA_VERSION,
     RETRY_SUGGESTION,
     Envelope,
@@ -3955,12 +3956,15 @@ def _fallback_context(
     return cast(dict[str, object], redacted(scrubbed, redact))
 
 
-def _named_secrets(value: object, name: str = "") -> list[object]:
-    """The scalar values under a credential name, at any depth"""
+def _named_secrets(value: object, name: str = "", depth: int = 0) -> list[object]:
+    """The scalar values under a credential name, down to the envelope's depth limit:
+    deeper input is written cut, and a 5,000-deep list must not exhaust the stack (#588)"""
+    if depth > _MAX_DEPTH:
+        return []
     if isinstance(value, Mapping):
-        return [s for k, v in value.items() for s in _named_secrets(v, str(k))]
+        return [s for k, v in value.items() for s in _named_secrets(v, str(k), depth + 1)]
     if isinstance(value, list):
-        return [s for v in value for s in _named_secrets(v, name)]
+        return [s for v in value for s in _named_secrets(v, name, depth + 1)]
     if name and secret_name(name) and value is not None and not isinstance(value, bool):
         return [value]
     return []
