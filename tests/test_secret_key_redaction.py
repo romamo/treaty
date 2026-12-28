@@ -5,7 +5,7 @@ that redact to the same text both stay, the later one suffixed, never one droppe
 import io
 import json
 from collections import namedtuple
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -364,3 +364,37 @@ def test_a_tuple_subclass_whose_metaclass_refuses_a_lookup_is_still_redacted() -
     )
     assert WORD not in out.getvalue()
     assert json.loads(out.getvalue())["error"]["context"] == {"pair": ["[REDACTED]", 1]}
+
+
+class Sealed(tuple[object, ...]):
+    """A tuple subclass whose ``__iter__`` raises"""
+
+    def __iter__(self) -> Iterator[object]:
+        raise RuntimeError("sealed")
+
+
+class SealedFallback:
+    def __call__(self, cmd: str, payload: Mapping[str, object]) -> object:
+        raise ParseError("bad", context={"pair": Sealed((payload["password"], 1)), "n": 1})
+
+
+def test_a_tuple_subclass_whose_iter_raises_is_redacted_whole() -> None:
+    # Its __iter__ is user code: an error from it writes the whole value as [REDACTED],
+    # never its repr, and the envelope is still written (#578)
+    for walk in (lambda v: scrub("", v, redact), lambda v: redacted(v, redact)):
+        assert walk({"pair": Sealed((WORD, 1)), "n": 1}) == {"pair": "[REDACTED]", "n": 1}
+    out = io.StringIO()
+    line = {"_cmd": "old", "password": WORD}
+    code = App("bean", version="1.0.0", exec_fallback=SealedFallback()).run(
+        ["exec"],
+        stdin=io.StringIO(json.dumps(line) + "\n"),
+        stdout=out,
+        stderr=io.StringIO(),
+        env={},
+        isatty=False,
+    )
+    assert WORD not in out.getvalue()
+    envelope = json.loads(out.getvalue())
+    assert envelope["error"]["context"] == {"pair": "[REDACTED]", "n": 1}
+    assert code == 1 and envelope["meta"]["exit_code"] == 2
+    assert envelope["error"]["code"] == "ARG_ERROR"
