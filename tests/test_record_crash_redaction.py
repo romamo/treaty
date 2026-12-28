@@ -13,6 +13,7 @@ import pytest
 
 from treaty import App, Batch, CliExit, Ctx, Exit, Item, NoArgs
 from treaty._idempotency import IdempotencyKey, claim
+from treaty._records import _spellings
 from treaty._redact import growing_replacer
 
 SECRET = "tok-9f8e7d6c5b4a"
@@ -242,6 +243,102 @@ def test_a_handler_crashing_past_its_timeout_redacts_a_records_secret_fields(
     assert "Traceback" in err.getvalue()
     assert SECRET not in err.getvalue()
     assert "RuntimeError: gave up: token [REDACTED] of ann too short" in err.getvalue()
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_mistyped_bool_secret_does_not_redact_every_true(fmt: str) -> None:
+    # A boolean in a secret-named field fails RECORD_INVALID; its True is no secret, so a
+    # later True the handler logs stays as it is (#569)
+    app = App("flags", version="1.0.0")
+
+    @app.command("scan", description="Scan logins", danger_level="safe",
+                 exit_codes=(), stdin_records=Login)  # fmt: skip
+    def scan(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        try:
+            next(ctx.stdin_records)
+        except CliExit as exc:
+            ctx.log(f"skipped: {exc.message}")
+        ctx.log("dry run is True")
+        return {"count": 0}
+
+    err = io.StringIO()
+    code = app.run(
+        ["scan", "--format", fmt, "-v"],
+        stdin=io.StringIO(json.dumps({"user": "ann", "api_token": True}) + "\n"),
+        stdout=io.StringIO(),
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    assert code == 0
+    assert "skipped: line 1: 'api_token' expects a string" in err.getvalue()
+    assert "dry run is True" in err.getvalue()
+
+
+@pytest.mark.parametrize("token", [[None], {"a": None}, [True], [[True]], [False, None]])
+def test_a_null_inside_a_mistyped_secret_does_not_redact_every_none(token: object) -> None:
+    # A null item of a secret field's array or mapping is no secret either, as a null
+    # value is none, nor is an array of nothing else and booleans, at any depth (#569)
+    app = App("flags", version="1.0.0")
+
+    @app.command("scan", description="Scan logins", danger_level="safe",
+                 exit_codes=(), stdin_records=Login)  # fmt: skip
+    def scan(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        try:
+            next(ctx.stdin_records)
+        except CliExit as exc:
+            ctx.log(f"skipped: {exc.message}")
+        ctx.log("previous run is None, [None], [True] [[True]] [False, None]")
+        return {"count": 0}
+
+    err = io.StringIO()
+    code = app.run(
+        ["scan", "-v"],
+        stdin=io.StringIO(json.dumps({"user": "ann", "api_token": token}) + "\n"),
+        stdout=io.StringIO(),
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    assert code == 0
+    assert "skipped: line 1: 'api_token' expects a string" in err.getvalue()
+    assert "previous run is None, [None], [True] [[True]] [False, None]" in err.getvalue()
+
+
+@pytest.mark.parametrize("leaf", ["true", '"hunter22"'])
+def test_a_deeply_nested_secret_value_fails_record_invalid(leaf: str) -> None:
+    # Telling an array of only booleans from a secret walks it without recursion, so an
+    # array nested deeper than the recursion limit still fails RECORD_INVALID (#569)
+    app = App("flags", version="1.0.0")
+
+    @app.command("scan", description="Scan logins", danger_level="safe",
+                 exit_codes=(), stdin_records=Login)  # fmt: skip
+    def scan(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        try:
+            next(ctx.stdin_records)
+        except CliExit as exc:
+            ctx.log(f"skipped: {exc.message}")
+        return {"count": 0}
+
+    deep = "[" * 5000 + leaf + "]" * 5000
+    err = io.StringIO()
+    code = app.run(
+        ["scan", "-v"],
+        stdin=io.StringIO('{"user": "ann", "api_token": ' + deep + "}\n"),
+        stdout=io.StringIO(),
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    assert code == 0, err.getvalue()
+    assert "skipped: line 1: 'api_token' expects a string" in err.getvalue()
+
+
+def test_a_parsed_secret_array_holding_itself_is_walked_once() -> None:
+    # A scalar's parse= may build an array that holds itself; its spellings still end (#569)
+    looped: list[object] = [True]
+    looped.append(looped)
+    assert _spellings(looped) == set()
 
 
 def test_a_redactor_made_before_a_record_fails_redacts_its_secrets_after() -> None:

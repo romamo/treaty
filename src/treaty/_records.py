@@ -248,7 +248,9 @@ def _scalar(target: Classified, raw: object, name: str, secret: bool) -> object:
 def _spellings(value: object) -> set[str]:
     """Every spelling of a secret field's value a message may quote, at least
     ``MIN_REDACTED`` long: its ``str`` and ``repr``, the escaped forms ``repr`` and JSON put
-    in a message, and those of each item of an array or mapping, one secret each"""
+    in a message, and those of each item of an array or mapping, one secret each. A boolean
+    or null has none, an item's too, nor an array of only those: a mistyped ``true`` is no
+    secret, and its ``True`` would blank every later ``True`` the run writes (#569)"""
     if value is None:
         return set()
     values = [value]
@@ -258,10 +260,31 @@ def _spellings(value: object) -> set[str]:
         values += value
     spellings: set[str] = set()
     for one in values:
+        if _no_secret(one):
+            continue
         for form in (str(one), repr(one)):
             if len(form) >= MIN_REDACTED:
                 spellings |= {form, repr(form)[1:-1], json.dumps(form)[1:-1]}
     return spellings
+
+
+def _no_secret(value: object) -> bool:
+    """Whether ``value`` is a boolean, a null, or an array of only those at any depth, such
+    as ``[[true]]``: no secret, whose spelling would blank that text in the whole run. The
+    check comes before any number handling, as ``bool`` is an ``int``. It walks the array
+    without recursion, as ``json.loads`` takes one nested past the recursion limit, and each
+    array once, as a scalar's ``parse=`` may build one that holds itself"""
+    pending = [value]
+    seen: set[int] = set()
+    while pending:
+        one = pending.pop()
+        if isinstance(one, (list, tuple)):
+            if id(one) not in seen:
+                seen.add(id(one))
+                pending += one
+        elif one is not None and not isinstance(one, bool):
+            return False
+    return True
 
 
 def _kind(value: object) -> str:
