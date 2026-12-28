@@ -296,3 +296,36 @@ def test_a_namedtuple_whose_make_raises_is_still_redacted_in_the_envelope() -> N
     )
     assert WORD not in out.getvalue()
     assert json.loads(out.getvalue())["error"]["context"] == {"pair": ["[REDACTED]", 1]}
+
+
+class Refusing(type):
+    """A metaclass whose ``__getattr__`` raises for any attribute its classes lack"""
+
+    def __getattr__(cls, name: str) -> object:
+        raise RuntimeError(f"no {name}")
+
+
+class Odd(tuple[object, ...], metaclass=Refusing):
+    """A tuple subclass asking whether it is a namedtuple runs its metaclass's code"""
+
+
+class OddFallback:
+    def __call__(self, cmd: str, payload: Mapping[str, object]) -> object:
+        raise ParseError("bad", context={"pair": Odd((payload["password"], 1))})
+
+
+def test_a_tuple_subclass_whose_metaclass_refuses_a_lookup_is_still_redacted() -> None:
+    # Looking up _make and _fields on the class is user code too: an error from it falls
+    # back to a list, and the envelope is still written (#568)
+    out = io.StringIO()
+    line = {"_cmd": "old", "password": WORD}
+    App("bean", version="1.0.0", exec_fallback=OddFallback()).run(
+        ["exec"],
+        stdin=io.StringIO(json.dumps(line) + "\n"),
+        stdout=out,
+        stderr=io.StringIO(),
+        env={},
+        isatty=False,
+    )
+    assert WORD not in out.getvalue()
+    assert json.loads(out.getvalue())["error"]["context"] == {"pair": ["[REDACTED]", 1]}

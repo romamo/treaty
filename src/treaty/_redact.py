@@ -108,17 +108,19 @@ def _tuple(value: tuple[object, ...], items: list[object]) -> object:
     nothing to hide is left as it is, so a scalar's ``serialize=`` still gets it; else a
     namedtuple is rebuilt with ``_make``, and any other subclass, whose constructor may
     take other arguments, becomes a list (#568), as does a namedtuple whose ``_make`` of
-    its own refuses the redacted items: the error being reported is still written"""
+    its own refuses the redacted items, or whose metaclass refuses the lookup of
+    ``_make`` or ``_fields``: the error being reported is still written"""
     if type(value) is tuple:
         return tuple(items)
     if _kept(items, list(value)):
         return value
-    make = getattr(type(value), "_make", None)
-    if callable(make) and hasattr(type(value), "_fields"):
-        try:
+    cls = type(value)
+    try:
+        make = getattr(cls, "_make", None)
+        if callable(make) and hasattr(cls, "_fields"):
             return make(items)
-        except Exception:  # noqa: BLE001 - a namedtuple's own _make is user code
-            return items
+    except Exception:  # noqa: BLE001 - _make, and a metaclass's attribute lookup, are user code
+        return items
     return items
 
 
