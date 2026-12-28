@@ -5583,9 +5583,12 @@ class _Run:
 
     def arg_error(self, exc: ParseError, *, code: str | None = None, **kw: Any) -> Envelope:
         # An args __post_init__, a scalar's parse= or an exec_fallback may pass anything
-        # as the message; the redactor and sentence() take text only (#617)
+        # as the message or suggestion; the redactor and sentence() take text only (#617,
+        # #620)
         if not isinstance(exc.message, str):
-            return self._untext_parse_error(exc, **kw)
+            return self._untext_parse_error("message", exc.message, **kw)
+        if exc.suggestion is not None and not isinstance(exc.suggestion, str):
+            return self._untext_parse_error("suggestion", exc.suggestion, **kw)
         rebase_suggestions(exc, self.cwd)
         entry = self.app.exits.framework(FrameworkCode.ARG_ERROR)
         message, context, suggestion = exc.message, exc.context, exc.suggestion
@@ -5618,9 +5621,10 @@ class _Run:
             **kw,
         )
 
-    def _untext_parse_error(self, exc: ParseError, **kw: Any) -> Envelope:
-        """Exit 1: a phase 1 ``ParseError`` from user code whose message is not text.
-        The handler never ran, so the phase is still ``validation``."""
+    def _untext_parse_error(self, part: str, value: object, **kw: Any) -> Envelope:
+        """Exit 1: a phase 1 ``ParseError`` from user code whose message or suggestion,
+        ``part``, is not text. The handler never ran, so the phase is still
+        ``validation``."""
         entry = self.app.exits.framework(FrameworkCode.GENERAL_ERROR)
         if self.current is not None:
             path: str | None = self.current.path.value
@@ -5631,8 +5635,8 @@ class _Run:
             entry.code.value,
             error=ErrorDetail(
                 code="INVALID_EXIT",
-                message=f"{where}raised a ParseError whose message is not text but "
-                f"{type(exc.message).__qualname__}; messages are text",
+                message=f"{where}raised a ParseError whose {part} is not text but "
+                f"{type(value).__qualname__}; {part}s are text",
                 retryable=False,
                 context={} if path is None else {"command": path},
                 phase="validation",
