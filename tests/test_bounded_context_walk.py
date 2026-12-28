@@ -1,0 +1,131 @@
+"""An error context of containers shared many times over is written at once (#598): a
+chain ``x1 = [x0, x0]``, ..., ``x31 = [x30, x30]`` holds no cycle, so neither the depth
+cut nor the cycle cut stopped a walk from reaching ``x0`` 2**32 times, and the run hung.
+Each walk now spends a fixed budget of nodes and writes what is past it as ``...``;
+``holds_external`` walks a container again only when it meets it nearer the top."""
+
+import json
+import subprocess
+import sys
+
+from treaty import External
+from treaty._envelope import json_safe
+from treaty._out import holds_external
+
+WORD = "sk_live_abcdef"
+
+APP = """
+import io, json, sys
+from dataclasses import dataclass
+from treaty import App, Ctx, Exit, External, Flag
+
+@dataclass(frozen=True, slots=True)
+class WordArgs:
+    word: str = Flag(default="", secret=True, description="A string secret")
+
+app = App("probe", version="1.0.0")
+
+@app.command("fail", description="Fail", danger_level="safe", exit_codes=())
+def fail(args: WordArgs, ctx: Ctx) -> dict[str, bool]:
+    chain = [args.word]
+    for _ in range(28):  # the secret stays within json_safe's depth limit
+        chain = [chain, chain]
+    context = {"chain": chain}
+    if sys.argv[1] == "external":
+        context["output"] = [External("child output")]
+    raise Exit.ARG_ERROR("bad", context=context)
+
+out = io.StringIO()
+app.run(["fail", "--word-from-env", "PROBE_WORD"], stdin=io.StringIO(), stdout=out,
+        stderr=io.StringIO(), env={"PROBE_WORD": sys.argv[2]}, isatty=False)
+print(out.getvalue())
+"""
+
+WALKS = """
+import json, sys
+from treaty._redact import redacted, scrub, scrub_fields
+
+word = sys.argv[1]
+chain = [word]
+for _ in range(32):
+    chain = [chain, chain]
+redact = lambda text: text.replace(word, "[REDACTED]")
+print(json.dumps([
+    redacted({"chain": chain}, redact),
+    scrub("", chain, redact),
+    scrub_fields({"chain": chain}, redact),
+]))
+"""
+
+
+def _run(code: str, *argv: str) -> str:
+    done = subprocess.run(
+        [sys.executable, "-c", code, *argv],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+def test_a_shared_chain_in_a_handler_arg_error_writes_the_envelope_with_no_secret() -> None:
+    out = _run(APP, "plain", WORD)
+    assert WORD not in out
+    error = json.loads(out)["error"]
+    assert error["code"] == "VALIDATION_AFTER_START"
+    shown = json.dumps(error["context"])
+    assert "[REDACTED]" in shown
+    assert '"..."' in shown
+
+
+def test_an_external_beside_a_shared_chain_in_a_handler_arg_error_is_found() -> None:
+    error = json.loads(_run(APP, "external", WORD))["error"]
+    assert error["code"] == "INVALID_EXIT"
+    assert "treaty.External" in str(error["message"])
+
+
+def test_the_redaction_walks_cut_a_shared_chain_and_let_no_secret_through() -> None:
+    out = _run(WALKS, WORD)
+    assert WORD not in out
+    for shown in json.loads(out):
+        assert "[REDACTED]" in json.dumps(shown)
+        assert '"..."' in json.dumps(shown)
+
+
+def _chain(levels: int) -> list[object]:
+    chain: list[object] = [1]
+    for _ in range(levels):
+        chain = [chain, chain]
+    return chain
+
+
+def _expanded(levels: int) -> list[object]:
+    return [1] if levels == 0 else [_expanded(levels - 1), _expanded(levels - 1)]
+
+
+def test_a_shared_chain_under_the_budget_is_written_in_full() -> None:
+    assert json_safe({"chain": _chain(8)}) == {"chain": _expanded(8)}
+    flat = list(range(5000))
+    assert json_safe({"flat": flat}) == {"flat": flat}
+
+
+def test_holds_external_finds_one_shared_or_met_deep_before_it_is_met_near_the_top() -> None:
+    bottom: list[object] = [External("x")]
+    chain: list[object] = bottom
+    for _ in range(20):
+        chain = [chain, chain]
+    assert holds_external({"chain": chain})
+    # ``box`` is first met past the depth limit's reach of its External, then near the
+    # top: the second meeting walks it again and finds it
+    box: list[object] = [External("x")]
+    for _ in range(6):
+        box = [box]
+    deep: list[object] = box
+    for _ in range(60):
+        deep = [deep]
+    assert not holds_external({"deep": deep})
+    assert holds_external({"deep": deep, "box": box})
+    assert not holds_external({"chain": _chain(20)})
