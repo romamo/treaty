@@ -388,3 +388,40 @@ def test_a_short_secret_leaves_detail_fix_and_data_as_they_are() -> None:
     assert envelope["error"]["detail"] == "bad e for ann"
     assert envelope["error"]["fix_command"] == "leaky count --token e"
     assert envelope["data"] == {"user": "ann", "note": "rejected e", "seen": ["e", {"value": "e"}]}
+
+
+@dataclass(frozen=True, slots=True)
+class Pinned:
+    user: str
+    secret_pin: int
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT(
+            "the pin is revoked",
+            code="TOKEN_REVOKED",
+            data={"user": self.user, "pin": self.secret_pin, "seen": [self.secret_pin]},
+        )
+
+
+def test_a_numeric_secret_in_an_exits_data_is_redacted_as_in_its_context() -> None:
+    # #552: an int secret field in data, as a number, is no less handed out
+    app = App("pinned", version="1.0.0")
+
+    @app.command("count", description="Count logins", danger_level="safe",
+                 exit_codes=("CONFLICT",), stdin_records=Pinned)  # fmt: skip
+    def count(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        return {"count": sum(1 for _ in ctx.stdin_records)}
+
+    out = io.StringIO()
+    stdin = json.dumps({"user": "ann", "secret_pin": 98765432}) + "\n"
+    status = app.run(
+        ["count", "--format", "json"],
+        stdin=io.StringIO(stdin),
+        stdout=out,
+        stderr=io.StringIO(),
+        env={},
+        isatty=False,
+    )
+    assert status == 6
+    envelope = json.loads(out.getvalue())
+    assert envelope["data"] == {"user": "ann", "pin": "[REDACTED]", "seen": ["[REDACTED]"]}

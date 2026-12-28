@@ -221,9 +221,10 @@ class RecordSpec:
 
 def _redacted_data(value: object, redact: Callable[[str], str]) -> object:
     """An Exit's ``data`` with ``redact`` applied to every string in it, mapping keys
-    included, through nested mappings, lists and tuples. Only strings change, to strings,
-    so its output shape stays: a number, or a dataclass and any other value, is left as it
-    is (a dataclass rebuilt would run its ``__post_init__`` again)"""
+    included, through nested mappings, lists and tuples. A string changes to a string, and
+    a number that spells a secret to ``[REDACTED]``, as in a context; any other number, and
+    a dataclass or any other value, is left as it is (a dataclass rebuilt would run its
+    ``__post_init__`` again)"""
     if isinstance(value, str):
         return redact(value)
     if isinstance(value, dict):
@@ -241,6 +242,8 @@ def _redacted_data(value: object, redact: Callable[[str], str]) -> object:
         return [_redacted_data(item, redact) for item in value]
     if type(value) is tuple:
         return tuple(_redacted_data(item, redact) for item in value)
+    if isinstance(value, (int, float)):
+        return scrub("", value, redact)  # [REDACTED] for a numeric secret, as in a context
     return value
 
 
