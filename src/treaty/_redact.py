@@ -89,18 +89,38 @@ NAME_CONTEXT = frozenset(
 )
 
 
+CYCLE = "[CYCLE]"
+"""A container met again inside itself, where a walk cuts the cycle (#580)"""
+
+
+def _entered(value: object, path: frozenset[int]) -> frozenset[int] | None:
+    """``path``, the ids of the containers from the root down, with ``value`` added; None
+    when ``value`` is already on it, a cycle. One object reached by two paths is no cycle"""
+    if id(value) in path:
+        return None
+    return path | {id(value)}
+
+
 def redacted(value: object, redact: Callable[[str], str]) -> object:
     """A JSON value with the run's secret values replaced: in every string, and a number
-    equal to a numeric secret (#258), mapping keys included (#262)"""
+    equal to a numeric secret (#258), mapping keys included (#262). A container that holds
+    itself becomes ``[CYCLE]`` where it comes back (#580)"""
+    return _redacted(value, redact, frozenset())
+
+
+def _redacted(value: object, redact: Callable[[str], str], path: frozenset[int]) -> object:
     if isinstance(value, str):
         return redact(value)
+    if not isinstance(value, (dict, list, tuple)):
+        return _number(value, redact)
+    inner = _entered(value, path)
+    if inner is None:
+        return CYCLE
     if isinstance(value, dict):
-        return _keyed(((k, redacted(v, redact)) for k, v in value.items()), redact)
+        return _keyed(((k, _redacted(v, redact, inner)) for k, v in value.items()), redact)
     if isinstance(value, list):
-        return [redacted(v, redact) for v in value]
-    if isinstance(value, tuple):
-        return _tuple(value, [redacted(v, redact) for v in value])
-    return _number(value, redact)
+        return [_redacted(v, redact, inner) for v in value]
+    return _tuple(value, [_redacted(v, redact, inner) for v in value])
 
 
 def _tuple(value: tuple[object, ...], items: list[object]) -> object:
@@ -127,7 +147,8 @@ def _tuple(value: tuple[object, ...], items: list[object]) -> object:
 def _kept(new: object, old: object) -> bool:
     """Whether redacting ``old`` gave ``new`` with nothing taken out, told without an
     item's own ``__eq__``, which may say it equals anything or raise. What redaction leaves
-    as it is comes back as the same object, a string or container as an equal copy"""
+    as it is comes back as the same object, a string or container as an equal copy. The
+    walk follows ``new``, whose cycles are cut, so a cyclic ``old`` ends it too (#580)"""
     if new is old:
         return True
     if isinstance(old, str):
@@ -202,18 +223,27 @@ def _unchanged(text: str) -> str:
 def scrub(key: str, value: object, redact: Callable[[str], str] = _unchanged) -> object:
     """A JSON value on its way to a log or stderr: ``[REDACTED]`` under a secret name at
     any depth, and ``redact`` applied to every other string and number. The single entry point the
-    audit log (REQ-O-030) must call."""
+    audit log (REQ-O-030) must call. A container that holds itself becomes ``[CYCLE]``
+    where it comes back (#580)"""
+    return _scrub(key, value, redact, frozenset())
+
+
+def _scrub(key: str, value: object, redact: Callable[[str], str], path: frozenset[int]) -> object:
     if secret_name(key):
         return REDACTED
-    if isinstance(value, dict):
-        return scrub_fields(value, redact)
-    if isinstance(value, list):
-        return [scrub("", v, redact) for v in value]
-    if isinstance(value, tuple):  # its shape stays, as redacted's does (#562, #568)
-        return _tuple(value, [scrub("", v, redact) for v in value])
     if isinstance(value, str):
         return redact(value)
-    return _number(value, redact)
+    if not isinstance(value, (dict, list, tuple)):
+        return _number(value, redact)
+    inner = _entered(value, path)
+    if inner is None:
+        return CYCLE
+    if isinstance(value, dict):
+        return _scrub_fields(value, redact, inner)
+    if isinstance(value, list):
+        return [_scrub("", v, redact, inner) for v in value]
+    # its shape stays, as redacted's does (#562, #568)
+    return _tuple(value, [_scrub("", v, redact, inner) for v in value])
 
 
 def scrub_fields(
@@ -222,7 +252,15 @@ def scrub_fields(
 ) -> dict[str, object]:
     """Each field scrubbed under its own name, the names redacted too (#262): a log
     record's fields, an error's context, an audit entry's arguments"""
-    entries = ((k, scrub(str(k), v, redact)) for k, v in fields.items())
+    return _scrub_fields(fields, redact, frozenset({id(fields)}))
+
+
+def _scrub_fields(
+    fields: Mapping[str, object] | Mapping[object, object],
+    redact: Callable[[str], str],
+    path: frozenset[int],
+) -> dict[str, object]:
+    entries = ((k, _scrub(str(k), v, redact, path)) for k, v in fields.items())
     return cast(dict[str, object], _keyed(entries, redact))
 
 
