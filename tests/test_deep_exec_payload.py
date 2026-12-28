@@ -90,3 +90,24 @@ def test_a_secret_past_the_depth_limit_is_still_redacted() -> None:
     )
     assert WORD not in out.getvalue()
     assert json.loads(out.getvalue())["data"] == {"echo": "[REDACTED]"}
+
+
+def test_a_fallback_result_past_the_context_budget_is_written_in_full() -> None:
+    """The budget that cuts an error context (#598) never reaches a command's data"""
+
+    def fallback(cmd: str, payload: Mapping[str, object]) -> object:
+        return [*range(20_000), {"echo": payload["token"]}]
+
+    out = io.StringIO()
+    code = App("bean", version="1.0.0", exec_fallback=fallback).run(
+        ["exec"],
+        stdin=io.StringIO(json.dumps({"_cmd": "old", "token": WORD}) + "\n"),
+        stdout=out,
+        stderr=io.StringIO(),
+        env={},
+        isatty=False,
+    )
+    assert code == 0
+    assert WORD not in out.getvalue()
+    data = json.loads(out.getvalue())["data"]
+    assert data == [*range(20_000), {"echo": "[REDACTED]"}]
