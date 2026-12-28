@@ -315,6 +315,8 @@ class Leaky:
             code="TOKEN_REVOKED",
             detail=f"bad {self.api_token} for {self.user}",
             fix_command=f"leaky count --token {self.api_token}",
+            fix_required=f"rotate {self.api_token} first",
+            conflict_id=self.api_token,
             data={
                 "user": self.user,
                 "note": f"rejected {self.api_token}",
@@ -365,6 +367,8 @@ def test_an_exit_from_a_records_post_init_redacts_its_detail_fix_and_data(
         assert error["code"] == "TOKEN_REVOKED"
         assert error["detail"] == "bad [REDACTED] for ann"
         assert error["fix_command"] == "leaky count --token [REDACTED]"
+        assert error["fix_required"] == "rotate [REDACTED] first"
+        assert error["conflict_id"] == "[REDACTED]"
         assert envelope["data"] == {
             "user": "ann",
             "note": "rejected [REDACTED]",

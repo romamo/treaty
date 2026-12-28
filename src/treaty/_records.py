@@ -163,8 +163,9 @@ class RecordSpec:
         return spellings | line_fragments(spellings, MIN_REDACTED)
 
     def _scrub(self, exc: CliExit, spellings: set[str]) -> None:
-        """Replace in ``exc``'s message, detail, suggestion, fix command, context and data
-        every one of ``spellings``, the record's secret-named fields' values (#547, #552)"""
+        """Replace in ``exc``'s message, detail, suggestion, fix command, fix required,
+        conflict id, context and data every one of ``spellings``, the record's secret-named
+        fields' values (#547, #552)"""
         if not spellings:
             return
         redact = replacer(spellings)
@@ -177,6 +178,10 @@ class RecordSpec:
         if isinstance(exc.fix_command, str):
             # Still the same command, its secret argument written [REDACTED]
             exc.fix_command = redact(exc.fix_command)
+        if isinstance(exc.fix_required, str):
+            exc.fix_required = redact(exc.fix_required)
+        if isinstance(exc.conflict_id, str):
+            exc.conflict_id = redact(exc.conflict_id)
         exc.context = scrub_fields(exc.context, redact)
         exc.data = _redacted_data(exc.data, redact)
 
