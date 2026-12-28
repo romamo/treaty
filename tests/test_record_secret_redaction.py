@@ -186,3 +186,41 @@ def test_an_exit_from_a_records_post_init_redacts_its_secret_fields(
         assert error["context"]["user"] == "ann"
         assert error["context"]["seen"] == [{"value": "[REDACTED]"}]  # nested, too
         assert error["suggestion"] == "replace [REDACTED] with a live token"
+
+
+@dataclass(frozen=True, slots=True)
+class Paired:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT(
+            f"{self.user} is revoked",
+            code="TOKEN_REVOKED",
+            context={"user": self.user, "pair": (self.api_token, 1)},
+        )
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_tuple_in_an_exit_from_a_records_post_init_is_redacted(fmt: str) -> None:
+    # A tuple's strings are redacted as a list's are (#562)
+    app = App("paired", version="1.0.0")
+
+    @app.command("count", description="Count logins", danger_level="safe",
+                 exit_codes=("CONFLICT",), stdin_records=Paired)  # fmt: skip
+    def count(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        return {"count": sum(1 for _ in ctx.stdin_records)}
+
+    out, err = io.StringIO(), io.StringIO()
+    stdin = json.dumps({"user": "ann", "api_token": SECRET}) + "\n"
+    app.run(
+        ["count", "--format", fmt],
+        stdin=io.StringIO(stdin),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    assert SECRET not in out.getvalue() + err.getvalue()
+    if fmt == "json":
+        assert json.loads(out.getvalue())["error"]["context"]["pair"] == ["[REDACTED]", 1]
