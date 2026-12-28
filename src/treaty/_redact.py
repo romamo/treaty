@@ -98,9 +98,27 @@ def redacted(value: object, redact: Callable[[str], str]) -> object:
         return _keyed(((k, redacted(v, redact)) for k, v in value.items()), redact)
     if isinstance(value, list):
         return [redacted(v, redact) for v in value]
-    if type(value) is tuple:  # its shape stays (#562); a subclass's constructor may differ
-        return tuple(redacted(v, redact) for v in value)
+    if isinstance(value, tuple):
+        return _tuple(value, [redacted(v, redact) for v in value])
     return _number(value, redact)
+
+
+def _tuple(value: tuple[object, ...], items: list[object]) -> object:
+    """A tuple with its items redacted. A plain tuple stays one (#562). A subclass with
+    nothing to hide is left as it is, so a scalar's ``serialize=`` still gets it; else a
+    namedtuple is rebuilt with ``_make``, and any other subclass, whose constructor may
+    take other arguments, becomes a list (#568)"""
+    if type(value) is tuple:
+        return tuple(items)
+    if items == list(value):
+        return value
+    make = getattr(type(value), "_make", None)
+    if callable(make) and hasattr(type(value), "_fields"):
+        try:
+            return make(items)
+        except TypeError:  # a _make of its own taking other arguments
+            return items
+    return items
 
 
 def _number(value: object, redact: Callable[[str], str]) -> object:
@@ -165,8 +183,8 @@ def scrub(key: str, value: object, redact: Callable[[str], str] = _unchanged) ->
         return scrub_fields(value, redact)
     if isinstance(value, list):
         return [scrub("", v, redact) for v in value]
-    if type(value) is tuple:  # its shape stays, as redacted's does (#562)
-        return tuple(scrub("", v, redact) for v in value)
+    if isinstance(value, tuple):  # its shape stays, as redacted's does (#562, #568)
+        return _tuple(value, [scrub("", v, redact) for v in value])
     if isinstance(value, str):
         return redact(value)
     return _number(value, redact)
