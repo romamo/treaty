@@ -260,8 +260,32 @@ def _scrub(key: str, value: object, redact: Callable[[str], str], path: frozense
     if isinstance(value, (set, frozenset)):
         old = list(value)
         return _set(value, old, [_scrub("", v, redact, inner) for v in old])
-    # its shape stays, as redacted's does (#562, #568)
-    return _tuple(value, [_scrub("", v, redact, inner) for v in value])
+    # its shape stays, as redacted's does (#562, #568); a namedtuple's items are read under
+    # their field names, as a mapping's values are under their keys (#574)
+    names = _field_names(value)
+    return _tuple(
+        value,
+        [_scrub(names[i] if i < len(names) else "", v, redact, inner) for i, v in enumerate(value)],
+    )
+
+
+def _field_names(value: tuple[object, ...]) -> tuple[str, ...]:
+    """A namedtuple's field names, one for each item; none for a plain tuple, any other
+    subclass, or one whose ``_fields`` is no tuple of names as long as it is. Looking up
+    ``_fields`` on the class may run its metaclass's code: an error from it names none"""
+    if type(value) is tuple:
+        return ()
+    try:
+        fields = getattr(type(value), "_fields", None)
+    except Exception:  # noqa: BLE001 - a metaclass's attribute lookup is user code
+        return ()
+    if (
+        type(fields) is tuple
+        and len(fields) == tuple.__len__(value)
+        and all(type(name) is str for name in fields)
+    ):
+        return cast(tuple[str, ...], fields)
+    return ()
 
 
 def scrub_fields(
