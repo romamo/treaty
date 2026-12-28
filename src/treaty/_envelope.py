@@ -19,9 +19,10 @@ from ._exit import RetryStrategy
 # Deeper than this, echoed input is cut: an agent needs the shape, not 1,000 brackets
 _MAX_DEPTH = 32
 MAX_NODES = 10_000
-"""The values one walk of an error context visits before it writes the rest as ``CUT``:
-containers shared many times over hold no cycle, yet a chain ``x1 = [x0, x0]``, ...,
-``x31 = [x30, x30]`` reaches ``x0`` 2**32 times (#598)"""
+"""The values one walk of an error context visits before it writes the rest as ``CUT``,
+each container counted as one value as each item in it is. Containers shared many times
+over hold no cycle, yet a chain ``x1 = [x0, x0]``, ..., ``x31 = [x30, x30]`` reaches
+``x0`` 2**32 times (#598)"""
 CUT = "..."
 """What a walk writes past its depth limit or its node budget"""
 

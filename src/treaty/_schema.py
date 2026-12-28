@@ -29,7 +29,7 @@ from enum import Enum, Flag
 from pathlib import Path
 from typing import Any
 
-from ._envelope import UNPRINTABLE, class_reads
+from ._envelope import CUT, UNPRINTABLE, NodeBudget, class_reads
 from ._errors import RegistrationError, SchemaError
 from ._flags import FLAG_META
 from ._out import Binary, External, out_spec, union_of
@@ -430,15 +430,25 @@ is refused whole, before any of it is written, rather than failing part way thro
 
 
 def to_jsonable(
-    value: object, scalars: ScalarRegistry, *, base: Path, context: bool = False
+    value: object,
+    scalars: ScalarRegistry,
+    *,
+    base: Path,
+    context: bool = False,
+    budget: NodeBudget | None = None,
 ) -> object:
     """Convert handler output into plain JSON types; fails on anything else. A relative
     ``Path`` is joined to ``base``, the run's working directory (REQ-F-040). A value that
     holds itself, or nests deeper than ``MAX_OUTPUT_DEPTH``, has no JSON form. The
     ``SchemaError`` raised carries in ``at`` the keys and indexes of the part that failed.
     With ``context``, an error's context: a value whose type can't be read, its
-    ``__getattribute__`` raising, is written as ``[UNPRINTABLE]`` (#651)"""
-    return _Jsonable(scalars, base, context=context).value(value, 0)
+    ``__getattribute__`` raising, is written as ``[UNPRINTABLE]`` (#651). With a
+    ``budget``, for an error's context, the items past it are ``CUT``, unconverted:
+    containers shared many times over are not expanded without end (#598). It counts what
+    ``redacted`` counts on the result, and also the items past the depth limit, which
+    ``redacted`` cuts uncounted (#584): a context within that limit that ``redacted``
+    writes in full is converted in full"""
+    return _Jsonable(scalars, base, budget, context=context).value(value, 0)
 
 
 _PLAIN_KEY = re.compile(r"[^.\[\]\"\s]+")
@@ -463,13 +473,22 @@ def value_path(at: Sequence[str | int]) -> str | None:
 
 
 class _Jsonable:
-    def __init__(self, scalars: ScalarRegistry, base: Path, *, context: bool) -> None:
+    def __init__(
+        self, scalars: ScalarRegistry, base: Path, budget: NodeBudget | None, *, context: bool
+    ) -> None:
         self.scalars = scalars
         self.base = base
+        self.budget = budget
         self.context = context
         """Converting an error's context, where an unreadable value has a placeholder"""
         self.open: set[int] = set()
         """The containers being converted, by id, from the root down to the current one"""
+
+    def item(self, value: object, depth: int) -> object:
+        """A container's item, ``CUT`` once the budget is spent"""
+        if self.budget is not None and self.budget.spent():
+            return CUT
+        return self.value(value, depth)
 
     def value(self, value: object, depth: int) -> object:
         # isinstance reads __class__ through the value's __getattribute__, user code (D-2)
@@ -539,7 +558,7 @@ class _Jsonable:
             items: list[object] = []
             for i, v in enumerate(value):
                 try:
-                    items.append(self.value(v, depth))
+                    items.append(self.item(v, depth))
                 except SchemaError as exc:
                     exc.at = (i, *exc.at)
                     raise
@@ -551,7 +570,7 @@ class _Jsonable:
                 if (self.context and not class_reads(k)) or not isinstance(k, str):
                     raise SchemaError(f"dict keys must be str, got {type(k).__name__}")
                 try:
-                    out[k] = self.value(v, depth)
+                    out[k] = self.item(v, depth)
                 except SchemaError as exc:
                     exc.at = (k, *exc.at)
                     raise
@@ -560,7 +579,7 @@ class _Jsonable:
         fields: dict[str, object] = {}
         for f in dataclasses.fields(value):
             try:
-                fields[f.name] = self.value(getattr(value, f.name), depth)
+                fields[f.name] = self.item(getattr(value, f.name), depth)
             except SchemaError as exc:
                 exc.at = (f.name, *exc.at)
                 raise

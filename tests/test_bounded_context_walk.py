@@ -7,10 +7,14 @@ Each walk now spends a fixed budget of nodes and writes what is past it as ``...
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 from treaty import External
-from treaty._envelope import json_safe
+from treaty._envelope import NodeBudget, json_safe
 from treaty._out import holds_external
+from treaty._redact import redacted
+from treaty._scalars import ScalarRegistry
+from treaty._schema import to_jsonable
 
 WORD = "sk_live_abcdef"
 
@@ -146,6 +150,23 @@ def test_a_shared_chain_under_the_budget_is_written_in_full() -> None:
     assert json_safe({"chain": _chain(8)}) == {"chain": _expanded(8)}
     flat = list(range(5000))
     assert json_safe({"flat": flat}) == {"flat": flat}
+
+
+def test_a_budgeted_conversion_writes_what_redacted_wrote_unbudgeted() -> None:
+    # The declared exit converts a context with a budget before it redacts it: the
+    # budget cuts no item that redacted kept, under the budget or past it
+    def redact(text: str) -> str:
+        return text.replace(WORD, "[REDACTED]")
+
+    for context in (
+        {"chain": _chain(8)},
+        {"chain": _chain(14), "word": WORD},
+        {"flat": [WORD, *range(12_000)]},
+        {"blobs": [b"\x00\xff"] * 6_000, "after": [WORD] * 10},
+    ):
+        whole = to_jsonable(context, ScalarRegistry(), base=Path("/"))
+        cut = to_jsonable(context, ScalarRegistry(), base=Path("/"), budget=NodeBudget())
+        assert redacted(cut, redact) == redacted(whole, redact)
 
 
 def test_holds_external_finds_one_shared_or_met_deep_before_it_is_met_near_the_top() -> None:
