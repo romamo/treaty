@@ -15,6 +15,7 @@ from treaty import App, Ctx, Exit, External, Flag, NoArgs, ParseError
 from treaty._audit import audit
 from treaty._errors import CliExit
 from treaty._mcp import call_tool, tool_entries
+from treaty._out import Binary, holds_external
 from treaty._prompt import InputRequired
 
 BLOB = base64.b64encode(random.Random(7).randbytes(192)).decode()
@@ -266,3 +267,45 @@ def test_external_deep_in_a_context_key_is_invalid_exit_never_its_repr() -> None
     code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
     assert "External(" not in out.getvalue() and "secret" not in out.getvalue()
     assert code == 1 and json.loads(out.getvalue())["error"]["code"] == "INVALID_EXIT"
+
+
+@dataclass(frozen=True)
+class Holder:
+    token: object
+
+
+def test_external_inside_a_dataclass_in_a_context_is_invalid_exit_never_its_repr() -> None:
+    # #616: a dataclass instance was written as str(...), its External's repr and all
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: How, ctx: Ctx) -> dict[str, str]:
+        if args.how == "parse":
+            raise ParseError("bad", context={"v": Holder(External("secret"))})
+        if args.how == "nested":
+            raise ParseError("bad", context={"v": Holder(Holder([External("secret")]))})
+        if args.how == "arg":
+            raise Exit.ARG_ERROR("bad", context={"v": Holder(External("secret"))})
+        if args.how == "input":
+            context = {"v": Holder(External("secret"))}
+            raise InputRequired("NEEDS_ANSWER", "need", suggestion="pass --yes", context=context)
+        raise ParseError("bad", context={"v": Holder("plain")})
+
+    for how in ("parse", "nested", "arg", "input"):
+        out = io.StringIO()
+        code = app.run(["go", "--how", how], stdout=out, stderr=io.StringIO(), env={})
+        assert "External(" not in out.getvalue() and "secret" not in out.getvalue(), how
+        env = json.loads(out.getvalue())
+        assert code == 1 and env["error"]["code"] == "INVALID_EXIT", how
+        assert "treaty.External" in env["error"]["message"]
+    # A dataclass with no External in it is written as before
+    out = io.StringIO()
+    code = app.run(["go", "--how", "plain"], stdout=out, stderr=io.StringIO(), env={})
+    env = json.loads(out.getvalue())
+    assert code == 1 and env["error"]["context"] == {"v": "Holder(token='plain')"}
+
+
+def test_holds_external_walks_a_dataclass_instance_not_a_dataclass_class() -> None:
+    assert holds_external({"v": Holder({"k": (External("x"),)})})
+    assert not holds_external({"v": Holder("plain"), "b": Binary(b"\x00")})
+    assert not holds_external({"v": Holder, "e": External})
