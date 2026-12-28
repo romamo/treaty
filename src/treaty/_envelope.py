@@ -67,11 +67,13 @@ def json_safe(value: object) -> object:
             return CYCLE
         if isinstance(value, Mapping):
             shown: dict[str, object] = {}
+            placed: set[str] = set()  # the keys a placeholder took, which no later key overwrites
             for k, v in value.items():
                 text = key(k)
+                spelled = unique(text, shown) if text == UNPRINTABLE or text in placed else text
                 if text == UNPRINTABLE:
-                    text = unique(text, shown)
-                shown[text] = safe(v, depth + 1, inner)
+                    placed.add(spelled)
+                shown[spelled] = safe(v, depth + 1, inner)
             return shown
         return [safe(v, depth + 1, inner) for v in value]
 

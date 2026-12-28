@@ -88,6 +88,16 @@ def test_json_safe_and_the_walks_write_the_placeholder() -> None:
     assert scrub_fields({Unprintable(): 1}) == {"[UNPRINTABLE]": 1}
 
 
+def test_a_real_key_spelled_as_a_suffixed_placeholder_drops_no_entry() -> None:
+    # The second placeholder took "[UNPRINTABLE]#2"; the real key after it is suffixed
+    table = {Unprintable(): 1, Unprintable(): 2, "[UNPRINTABLE]#2": 3}
+    assert json_safe(table) == {
+        "[UNPRINTABLE]": 1,
+        "[UNPRINTABLE]#2": 2,
+        "[UNPRINTABLE]#2#2": 3,
+    }
+
+
 def test_an_interrupt_from_str_still_propagates() -> None:
     with pytest.raises(KeyboardInterrupt):
         json_safe(Interrupting())
