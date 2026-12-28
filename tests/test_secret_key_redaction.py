@@ -398,3 +398,17 @@ def test_a_tuple_subclass_whose_iter_raises_is_redacted_whole() -> None:
     assert envelope["error"]["context"] == {"pair": "[REDACTED]", "n": 1}
     assert code == 1 and envelope["meta"]["exit_code"] == 2
     assert envelope["error"]["code"] == "ARG_ERROR"
+
+
+class SealedPair(Pair):
+    """A namedtuple whose ``__iter__`` raises"""
+
+    def __iter__(self) -> Iterator[object]:
+        raise RuntimeError("sealed")
+
+
+def test_a_namedtuple_whose_iter_raises_is_redacted_whole() -> None:
+    # Read once, guarded, before its fields are named (#578, #574)
+    assert scrub_fields({"p": SealedPair("plain", 1)}) == {"p": "[REDACTED]"}
+    shown = scrub_fields({"p": Pair("hunter2", 1)})
+    assert shown == {"p": Pair("[REDACTED]", 1)} and type(shown["p"]) is Pair
