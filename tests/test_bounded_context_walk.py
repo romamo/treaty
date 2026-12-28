@@ -41,6 +41,30 @@ app.run(["fail", "--word-from-env", "PROBE_WORD"], stdin=io.StringIO(), stdout=o
 print(out.getvalue())
 """
 
+DECLARED = """
+import io, json, sys
+from dataclasses import dataclass
+from treaty import App, Ctx, Exit, Flag
+
+@dataclass(frozen=True, slots=True)
+class WordArgs:
+    word: str = Flag(default="", secret=True, description="A string secret")
+
+app = App("probe", version="1.0.0")
+
+@app.command("find", description="Find", danger_level="safe", exit_codes=("NOT_FOUND",))
+def find(args: WordArgs, ctx: Ctx) -> dict[str, bool]:
+    chain = [args.word]
+    for _ in range(32):  # the secret at each level, so one is in reach of the depth limit
+        chain = [args.word, chain, chain]
+    raise Exit.NOT_FOUND("bad", context={"chain": chain})
+
+out = io.StringIO()
+code = app.run(["find", "--word-from-env", "PROBE_WORD"], stdin=io.StringIO(), stdout=out,
+               stderr=io.StringIO(), env={"PROBE_WORD": sys.argv[1]}, isatty=False)
+print(json.dumps([code, out.getvalue()]))
+"""
+
 WALKS = """
 import json, sys
 from treaty._redact import redacted, scrub, scrub_fields
@@ -85,6 +109,18 @@ def test_an_external_beside_a_shared_chain_in_a_handler_arg_error_is_found() -> 
     error = json.loads(_run(APP, "external", WORD))["error"]
     assert error["code"] == "INVALID_EXIT"
     assert "treaty.External" in str(error["message"])
+
+
+def test_a_shared_chain_in_a_declared_exit_writes_the_envelope_with_no_secret() -> None:
+    code, out = json.loads(_run(DECLARED, WORD))
+    assert WORD not in out
+    assert code == 5
+    envelope = json.loads(out)
+    assert envelope["meta"]["exit_code"] == 5
+    assert envelope["error"]["code"] == "NOT_FOUND"
+    shown = json.dumps(envelope["error"]["context"])
+    assert "[REDACTED]" in shown
+    assert '"..."' in shown
 
 
 def test_the_redaction_walks_cut_a_shared_chain_and_let_no_secret_through() -> None:
