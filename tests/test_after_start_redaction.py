@@ -1,0 +1,108 @@
+"""A ``ParseError`` from a handler, a stream, or a resource's ``acquire`` is reported as
+VALIDATION_AFTER_START with the run's secret values redacted from its message and context,
+as a handler's ``Exit.ARG_ERROR`` is (#606)."""
+
+import io
+import json
+from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Self
+
+import pytest
+
+from treaty import App, Ctx, External, Flag, ParseError
+
+WORD = "sk_live_abcdef123456"
+
+
+@dataclass(frozen=True, slots=True)
+class Held:
+    token: str
+
+
+@dataclass(frozen=True, slots=True)
+class TokenArgs:
+    token: str = Flag(default="", secret=True, description="API token")
+    external: bool = Flag(default=False, description="Put treaty.External in the context")
+
+
+@dataclass(frozen=True, slots=True)
+class Client:
+    @classmethod
+    def acquire(cls, args: TokenArgs, ctx: Ctx) -> Self:
+        raise ParseError(f"token {args.token} is refused", context={"token": args.token})
+
+
+def refusal(args: TokenArgs) -> ParseError:
+    if args.external:
+        return ParseError("bad", context={"output": External(args.token)})
+    context: dict[str, object] = {
+        "token": args.token,
+        "nested": {"list": [args.token], "held": Held(args.token)},
+    }
+    return ParseError(f"token {args.token} is refused", context=context)
+
+
+def make_app() -> App:
+    app = App("probe", version="1.0.0")
+
+    @app.command("fail", description="Fail", danger_level="safe", exit_codes=())
+    def fail(args: TokenArgs, ctx: Ctx) -> dict[str, bool]:
+        raise refusal(args)
+
+    @app.command("tail", description="Tail", danger_level="safe", exit_codes=(), streaming=True)
+    def tail(args: TokenArgs, ctx: Ctx) -> Iterator[dict[str, int]]:
+        yield {"n": 1}
+        raise refusal(args)
+
+    @app.command("use", description="Use", danger_level="safe", exit_codes=())
+    def use(args: TokenArgs, ctx: Ctx, client: Client) -> dict[str, bool]:
+        return {"ok": True}
+
+    return app
+
+
+def run(argv: list[str]) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    code = make_app().run(
+        [*argv, "--token-from-env", "PROBE_TOKEN"],
+        stdin=io.StringIO(),
+        stdout=out,
+        stderr=err,
+        env={"PROBE_TOKEN": WORD},
+        isatty=False,
+    )
+    return code, out.getvalue(), err.getvalue()
+
+
+@pytest.mark.parametrize("command", ["fail", "tail", "use"])
+def test_a_parse_error_after_start_never_writes_a_secret(command: str) -> None:
+    code, out, err = run([command])
+    assert code == 1
+    assert WORD not in out and WORD not in err
+    error = json.loads(out.splitlines()[-1])["error"]
+    assert error["code"] == "VALIDATION_AFTER_START" and error["phase"] == "execution"
+    assert error["message"].startswith("Token ") and "[REDACTED]" in error["message"]
+    assert error["context"]["token"] == "[REDACTED]"
+
+
+@pytest.mark.parametrize("command", ["fail", "tail"])
+def test_a_nested_secret_in_the_context_is_redacted(command: str) -> None:
+    _, out, _ = run([command])
+    nested = json.loads(out.splitlines()[-1])["error"]["context"]["nested"]
+    assert nested["list"] == ["[REDACTED]"]
+    assert WORD not in json.dumps(nested) and "[REDACTED]" in json.dumps(nested["held"])
+
+
+@pytest.mark.parametrize("command", ["fail", "use"])
+def test_plain_output_carries_no_secret(command: str) -> None:
+    code, out, err = run([command, "--format", "plain"])
+    assert code == 1 and "VALIDATION_AFTER_START" in out + err
+    assert WORD not in out and WORD not in err
+
+
+@pytest.mark.parametrize("command", ["fail", "tail"])
+def test_external_in_the_context_is_still_refused(command: str) -> None:
+    code, out, _ = run([command, "--external"])
+    assert code == 1
+    assert json.loads(out.splitlines()[-1])["error"]["code"] == "INVALID_EXIT"
