@@ -134,7 +134,26 @@ def build() -> App:
             return Removed("would_delete", SECRET, Affects("Deletes k1", ("k1",), 1))
         return Removed("deleted", SECRET)
 
+    @app.command("tokens", description="Tokens", danger_level="safe", exit_codes=["FAILED"])
+    def tokens(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise Exit.FAILED("tokens", data={"token": [TOK, {"v": TOK}], "texts": {"token": [TOK]}})
+
+    @app.command("tokens-ok", description="Tokens", danger_level="safe", exit_codes=())
+    def tokens_ok(args: NoArgs, ctx: Ctx) -> dict[str, list[object]]:
+        return {"token": [TOK, {"v": TOK}]}
+
+    @app.command("public", description="Public", danger_level="safe", exit_codes=())
+    def public(args: NoArgs, ctx: Ctx) -> dict[str, list[object]]:
+        return {"public_key": [PRIVATE, {"v": TOK}], "ssh_key": [ED25519, {"v": TOK}]}
+
     return app
+
+
+# A low-entropy token: masked by its key's name alone, never by its shape
+TOK = "tok-9f8e7d6c5b4a"
+TOK_MASKED = "[KEY: tok-9f8e...]"
+PRIVATE = "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----"
+ED25519 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBFBgbcr0+ROps7sgSno3HuPOf3+4HqqCF7Xp6liHY/y a@h"
 
 
 def run(argv: list[str], *, stdin: str = "") -> tuple[int, str, str]:
@@ -247,6 +266,27 @@ def test_an_exec_line_masks_the_failure_s_data() -> None:
     _, out, _ = run(["exec"], stdin='{"_cmd": "create"}\n')
     line = json.loads(out.splitlines()[0])
     assert line["ok"] is False and line["data"]["key"]["material"] == MASKED
+
+
+def test_a_credential_named_mixed_list_masks_its_own_text_not_a_nested_object_s() -> None:
+    # As "token": [TOK] masks TOK by name, so does a list that also holds an object (#566)
+    _, env = envelope(["tokens"])
+    assert env["data"] == {"token": [TOK_MASKED, {"v": TOK}], "texts": {"token": [TOK_MASKED]}}
+    assert masked_paths(env) == ["data.token[0]", "data.texts.token[0]"]
+    _, ok = envelope(["tokens-ok"])
+    assert ok["data"] == {"token": [TOK_MASKED, {"v": TOK}]}
+
+
+def test_plain_output_masks_a_credential_named_mixed_list_s_text() -> None:
+    for argv in (["tokens"], ["tokens-ok"]):
+        _, out, err = run([*argv, "--format", "plain"])
+        assert TOK_MASKED in out and (out + err).count(TOK) == 1, out + err
+
+
+def test_a_mixed_list_follows_the_public_key_rule_as_a_list_of_strings_does() -> None:
+    _, env = envelope(["public"])
+    assert env["data"]["public_key"] == ["[KEY: -----BEG...]", {"v": TOK}]
+    assert env["data"]["ssh_key"] == [ED25519, {"v": TOK}]
 
 
 def test_a_destructive_preview_refused_without_confirmation_masks_its_data() -> None:
