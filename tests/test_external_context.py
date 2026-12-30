@@ -775,3 +775,37 @@ def test_an_unreadable_object_reached_by_a_value_written_by_its_text_is_one_enve
         argv = ["go", "--how", how, "--format", "plain"]
         assert app.run(argv, stdout=plain, stderr=plain, env={}) == 1, how
         assert "Traceback" not in plain.getvalue(), how
+
+
+class Masked:
+    # Its text holds no External, but its repr prints one
+    def __str__(self) -> str:
+        return "masked"
+
+    def __repr__(self) -> str:
+        return repr(External("secret"))
+
+
+def test_a_set_written_by_its_text_on_a_stderr_line_is_invalid_exit() -> None:
+    # A stderr line writes a set as str(...), each item by its repr, where json_safe
+    # writes each by its text: External(value='secret') printed
+    app = App("runner", version="1.0.0")
+    values: dict[str, object] = {
+        "set": {Masked()},
+        "frozenset": frozenset({Masked()}),
+        "listed": [{Masked()}],
+        "keyed": {"k": {Masked()}},
+    }
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: How, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": values[args.how]})
+
+    for how in values:
+        plain = io.StringIO()
+        argv = ["go", "--how", how, "--format", "plain"]
+        code = app.run(argv, stdout=plain, stderr=plain, env={})
+        assert "External(" not in plain.getvalue() and "secret" not in plain.getvalue(), how
+        assert code == 1 and "INVALID_EXIT" in plain.getvalue(), how
+    # A set with no External in its items' text or repr is written as before
+    assert not holds_external({"v": {1, "a", (2, 3)}})
