@@ -429,3 +429,44 @@ def test_a_numeric_secret_in_an_exits_data_is_redacted_as_in_its_context() -> No
     assert status == 6
     envelope = json.loads(out.getvalue())
     assert envelope["data"] == {"user": "ann", "pin": "[REDACTED]", "seen": ["[REDACTED]"]}
+
+
+@dataclass(frozen=True, slots=True)
+class Shaped:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT(
+            "the token is revoked",
+            code="TOKEN_REVOKED",
+            data={"pair": Pair(self.api_token, 1), "two": Two((self.api_token, 2))},
+        )
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_tuple_subclass_in_an_exits_data_is_redacted(fmt: str) -> None:
+    # #552: data is redacted as a context is, a namedtuple's and any other tuple
+    # subclass's items too (#568)
+    app = App("shaped", version="1.0.0")
+
+    @app.command("count", description="Count logins", danger_level="safe",
+                 exit_codes=("CONFLICT",), stdin_records=Shaped)  # fmt: skip
+    def count(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        return {"count": sum(1 for _ in ctx.stdin_records)}
+
+    out, err = io.StringIO(), io.StringIO()
+    stdin = json.dumps({"user": "ann", "api_token": SECRET}) + "\n"
+    status = app.run(
+        ["count", "--format", fmt],
+        stdin=io.StringIO(stdin),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    assert SECRET not in out.getvalue() + err.getvalue()
+    assert status == 6
+    if fmt == "json":
+        data = json.loads(out.getvalue())["data"]
+        assert data == {"pair": ["[REDACTED]", 1], "two": ["[REDACTED]", 2]}
