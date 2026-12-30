@@ -20,6 +20,7 @@ from typing import Any
 
 from ._adapters import OutputAdapters, branch, untyped
 from ._errors import RegistrationError, SchemaError
+from ._redact import _entered
 from ._refs import EMPTY_DEFS, defs_of, deref
 from ._types import (
     is_dataclass_type,
@@ -121,18 +122,23 @@ class External:
     value: object
 
 
-def holds_external(value: object, depth: int = 0) -> bool:
+def holds_external(value: object) -> bool:
     """``value`` is, or holds at any depth a JSON walk reaches, a ``treaty.External``:
-    where nothing masks and tags it, its text would reach the agent as ``External(...)``"""
+    where nothing masks and tags it, its text would reach the agent as ``External(...)``.
+    A container met again inside itself is not walked again (#595)"""
+    return _holds_external(value, 0, frozenset())
+
+
+def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
     if isinstance(value, External):
         return True
-    if depth > 64:
+    if depth > 64 or not isinstance(value, (Mapping, list, tuple, set, frozenset)):
         return False
-    if isinstance(value, Mapping):
-        return any(holds_external(v, depth + 1) for v in value.values())
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return any(holds_external(v, depth + 1) for v in value)
-    return False
+    inner = _entered(value, path)
+    if inner is None:
+        return False
+    items = value.values() if isinstance(value, Mapping) else value
+    return any(_holds_external(v, depth + 1, inner) for v in items)
 
 
 def is_binary(value: object) -> bool:
