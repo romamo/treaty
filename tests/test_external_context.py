@@ -414,6 +414,28 @@ def test_an_external_anywhere_in_a_dataclass_s_text_is_invalid_exit_never_its_re
     assert not holds_external({"v": shared})
 
 
+@dataclass
+class Endless:
+    more: object = field(init=False)
+
+    def __getattr__(self, name: str) -> object:
+        return Endless()
+
+
+def test_a_dataclass_whose_field_read_makes_a_fresh_one_ends_the_walk() -> None:
+    # Its text recurses past the limit, so is unprintable; the walk stops there too
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": Endless()})
+
+    out = io.StringIO()
+    code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
+    env = json.loads(out.getvalue())
+    assert code == 1 and env["error"]["context"] == {"v": "[UNPRINTABLE]"}
+
+
 class Sealed(type):
     def __getattribute__(cls, name: str) -> object:
         if name == "__dataclass_fields__" and type.__getattribute__(cls, "__dict__").get("sealed"):

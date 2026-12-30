@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
+import sys
 import typing
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import MISSING, dataclass, field
@@ -158,27 +159,31 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
 def _key_holds_external(key: object) -> bool:
     """A mapping key or a dataclass holds a ``treaty.External`` at any depth: a JSON walk
     writes it as ``str(...)``, its whole text, past any depth limit. Walked with a stack,
-    not by recursion, and each container once, so a deep or odd key ends the walk"""
-    stack = [key]
+    not by recursion, and each container once, so a deep or odd key ends the walk. A
+    dataclass's text is made by Python code, one frame or more per dataclass on the way
+    down, so none past the recursion limit is in it: a field read that makes a fresh
+    dataclass each time ends the walk there"""
+    limit = sys.getrecursionlimit()
+    stack: list[tuple[object, int]] = [(key, 0)]
     # Each walked item is kept, so no id is reused: a field's read may make a fresh one
     seen: dict[int, object] = {}
     while stack:
-        item = stack.pop()
+        item, nested = stack.pop()
         if isinstance(item, External):
             return True
         if id(item) in seen:
             continue
         walked = False
         if isinstance(item, Mapping):
-            stack.extend(item.keys())
-            stack.extend(item.values())
+            stack.extend((k, nested) for k in item.keys())
+            stack.extend((v, nested) for v in item.values())
             walked = True
         elif isinstance(item, (list, tuple, set, frozenset)):
-            stack.extend(item)
+            stack.extend((v, nested) for v in item)
             walked = True
-        if names := _field_names(item):
+        if nested < limit and (names := _field_names(item)):
             # A dataclass's text holds each field's repr (#616), a dict or list one's too
-            stack.extend(_field(item, name) for name in names)
+            stack.extend((_field(item, name), nested + 1) for name in names)
             walked = True
         if walked:
             seen[id(item)] = item
