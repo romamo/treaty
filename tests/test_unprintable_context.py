@@ -115,6 +115,19 @@ def test_an_unprintable_context_value_on_a_terminal_stderr_line_is_a_placeholder
     assert '  rows: {"k": "[UNPRINTABLE]"}\n' in err.getvalue()
 
 
+class InASet:
+    def __call__(self, cmd: str, payload: Mapping[str, object]) -> object:
+        raise ParseError("bad", context={"s": {Unprintable(), "sk_live_abcdef"}})
+
+
+def test_an_unprintable_item_of_a_redacted_set_is_a_placeholder() -> None:
+    # A set with a secret becomes a list sorted by its items' text (#592)
+    code, envelope = fallback_run(InASet())
+    assert code == 1
+    assert envelope["meta"]["exit_code"] == 2
+    assert sorted(envelope["error"]["context"]["s"]) == ["[REDACTED]", "[UNPRINTABLE]"]
+
+
 def test_an_interrupt_from_str_still_propagates() -> None:
     with pytest.raises(KeyboardInterrupt):
         json_safe(Interrupting())

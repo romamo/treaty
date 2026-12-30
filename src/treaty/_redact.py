@@ -136,10 +136,11 @@ _CONTAINERS = (dict, list, tuple, set, frozenset)
 def _set(value: set[object] | frozenset[object], old: list[object], items: list[object]) -> object:
     """A set with its items redacted (#573): left as it is with nothing to hide, so a
     scalar's ``serialize=`` still gets it, else a list of the redacted items sorted by
-    their text, since two may now be equal and a set has no order of its own"""
+    their text, since two may now be equal and a set has no order of its own; an item
+    whose ``__str__`` raises sorts as ``[UNPRINTABLE]`` (#585)"""
     if _kept(items, old):
         return value
-    return sorted(items, key=str)
+    return sorted(items, key=printed)
 
 
 def _items(value: tuple[object, ...]) -> list[object] | None:
