@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from treaty import App, Ctx, NoArgs, ParseError
+from treaty import App, Ctx, Exit, FrameworkCode, NoArgs, ParseError
 from treaty._envelope import json_safe
 from treaty._redact import redacted, scrub_fields
 
@@ -126,6 +126,68 @@ def test_an_unprintable_item_of_a_redacted_set_is_a_placeholder() -> None:
     assert code == 1
     assert envelope["meta"]["exit_code"] == 2
     assert sorted(envelope["error"]["context"]["s"]) == ["[REDACTED]", "[UNPRINTABLE]"]
+
+
+class Unreadable:
+    """An object every attribute read of raises, ``__class__`` included"""
+
+    def __getattribute__(self, name: str) -> object:
+        raise RuntimeError("boom")
+
+
+def unreadable_exit_app() -> App:
+    app = App("probe", version="1.0.0")
+
+    @app.command("get", description="Get", danger_level="safe", exit_codes=("NOT_FOUND",))
+    def get(args: NoArgs, ctx: Ctx) -> dict[str, bool]:
+        raise Exit.NOT_FOUND("missing", context={"v": Unreadable(), "ok": 1})
+
+    return app
+
+
+def test_a_declared_exit_with_an_unreadable_context_value_keeps_its_code() -> None:
+    # Reading the value's type runs its __getattribute__, user code (#651)
+    out, err = io.StringIO(), io.StringIO()
+    code = unreadable_exit_app().run(
+        ["get"], stdin=io.StringIO(), stdout=out, stderr=err, env={}, isatty=False
+    )
+    envelope = json.loads(out.getvalue())
+    assert code == FrameworkCode.NOT_FOUND
+    assert envelope["error"]["code"] == "NOT_FOUND"
+    assert envelope["error"]["context"] == {"v": "[UNPRINTABLE]", "ok": 1}
+    assert "Traceback" not in err.getvalue()
+
+
+def test_a_declared_exit_with_an_unreadable_context_value_in_plain_format() -> None:
+    err = io.StringIO()
+    code = unreadable_exit_app().run(
+        ["get", "--format", "plain"],
+        stdin=io.StringIO(),
+        stdout=io.StringIO(),
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    assert code == FrameworkCode.NOT_FOUND
+    assert "probe: NOT_FOUND: Missing.\n" in err.getvalue()
+    assert "  v: [UNPRINTABLE]\n" in err.getvalue()
+    assert "Traceback" not in err.getvalue()
+
+
+def test_unreadable_output_data_still_fails() -> None:
+    # The placeholder is for an error's context only: data has no such stand-in
+    app = App("probe", version="1.0.0")
+
+    @app.command("get", description="Get", danger_level="safe", exit_codes=())
+    def get(args: NoArgs, ctx: Ctx) -> dict[str, object]:
+        return {"v": Unreadable()}
+
+    out = io.StringIO()
+    code = app.run(
+        ["get"], stdin=io.StringIO(), stdout=out, stderr=io.StringIO(), env={}, isatty=False
+    )
+    assert code != 0
+    assert "[UNPRINTABLE]" not in out.getvalue()
 
 
 def test_an_interrupt_from_str_still_propagates() -> None:
