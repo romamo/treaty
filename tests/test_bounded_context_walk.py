@@ -75,7 +75,7 @@ from treaty._redact import redacted, scrub, scrub_fields
 
 word = sys.argv[1]
 chain = [word]
-for _ in range(32):
+for _ in range(28):  # the secret stays within the walks' depth limit (#584)
     chain = [chain, chain]
 redact = lambda text: text.replace(word, "[REDACTED]")
 print(json.dumps([
