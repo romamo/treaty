@@ -6,6 +6,7 @@ import io
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
 from treaty import App, Ctx, Exit, NoArgs, ParseError
 from treaty._redact import redacted, scrub, scrub_fields
@@ -158,3 +159,21 @@ def test_a_log_field_is_cut_where_json_safe_cuts_it_not_a_level_sooner() -> None
     )
     (line,) = [json.loads(x) for x in err.getvalue().splitlines() if '"deep"' in x]
     assert line["fields"] == {"within": nested(32, WORD), "past": nested(33, "...")}
+
+
+def test_audit_log_writes_a_deep_stored_entry_whole(tmp_path: Path) -> None:
+    """An entry read back from the log is the command's data, which is never cut"""
+    log = tmp_path / "audit.jsonl"
+    entry = {"timestamp": "2026-12-30T00:00:00Z", "command": "x", "exit_code": 0,
+             "parameters": {"tree": nested(40, "leaf"), "api_token": "[REDACTED]"}}  # fmt: skip
+    log.write_text(json.dumps(entry) + "\n", encoding="utf-8")
+    out = io.StringIO()
+    App("bean", version="1.0.0").run(
+        ["audit-log", "--format", "json"],
+        stdout=out,
+        stderr=io.StringIO(),
+        env={"BEAN_AUDIT_LOG": str(log)},
+        isatty=False,
+    )
+    first = json.loads(out.getvalue().splitlines()[0])
+    assert first["parameters"] == {"tree": nested(40, "leaf"), "api_token": "[REDACTED]"}
