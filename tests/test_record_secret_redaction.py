@@ -302,3 +302,171 @@ def test_a_scalar_tuple_subclass_still_serializes_through_its_scalar(fmt: str) -
         context = json.loads(out)["error"]["context"]
         assert context["pair"] == "pair:[REDACTED]|1"
         assert context["clean"] == "two:ann|3"
+
+
+@dataclass(frozen=True, slots=True)
+class Leaky:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT(
+            f"the token of {self.user} is revoked",
+            code="TOKEN_REVOKED",
+            detail=f"bad {self.api_token} for {self.user}",
+            fix_command=f"leaky count --token {self.api_token}",
+            fix_required=f"rotate {self.api_token} first",
+            conflict_id=self.api_token,
+            data={
+                "user": self.user,
+                "note": f"rejected {self.api_token}",
+                "seen": [self.api_token, {"value": self.api_token}],
+            },
+        )
+
+
+def leaky_app() -> App:
+    app = App("leaky", version="1.0.0")
+
+    @app.command("count", description="Count logins", danger_level="safe",
+                 exit_codes=("CONFLICT",), stdin_records=Leaky)  # fmt: skip
+    def count(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        return {"count": sum(1 for _ in ctx.stdin_records)}
+
+    @app.command("revoke", description="Revoke logins", danger_level="mutating",
+                 exit_codes=("CONFLICT",), stdin_records=Leaky)  # fmt: skip
+    def revoke(args: NoArgs, ctx: Ctx) -> Batch[Done]:
+        return Batch([Item(r.user, Done(effect="revoked")) for r in ctx.stdin_records])
+
+    return app
+
+
+@pytest.mark.parametrize("verbosity", [[], ["-v"], ["--debug"]])
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+@pytest.mark.parametrize("command", ["count", "revoke"])
+def test_an_exit_from_a_records_post_init_redacts_its_detail_fix_and_data(
+    command: str, fmt: str, verbosity: list[str]
+) -> None:
+    # #552: detail, fix_command and data reach the envelope too, nested data included
+    out, err = io.StringIO(), io.StringIO()
+    stdin = json.dumps({"user": "ann", "api_token": SECRET}) + "\n"
+    status = leaky_app().run(
+        [command, "--format", fmt, *verbosity],
+        stdin=io.StringIO(stdin),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    text = out.getvalue() + err.getvalue()
+    assert SECRET not in text
+    assert status == 6
+    if fmt == "json":
+        envelope = json.loads(out.getvalue())
+        error = envelope["error"]
+        assert error["code"] == "TOKEN_REVOKED"
+        assert error["detail"] == "bad [REDACTED] for ann"
+        assert error["fix_command"] == "leaky count --token [REDACTED]"
+        assert error["fix_required"] == "rotate [REDACTED] first"
+        assert error["conflict_id"] == "[REDACTED]"
+        assert envelope["data"] == {
+            "user": "ann",
+            "note": "rejected [REDACTED]",
+            "seen": ["[REDACTED]", {"value": "[REDACTED]"}],
+        }
+
+
+def test_a_short_secret_leaves_detail_fix_and_data_as_they_are() -> None:
+    # A one-letter token is too short to redact: nothing else in the Exit changes
+    out = io.StringIO()
+    stdin = json.dumps({"user": "ann", "api_token": "e"}) + "\n"
+    leaky_app().run(
+        ["count", "--format", "json"],
+        stdin=io.StringIO(stdin),
+        stdout=out,
+        stderr=io.StringIO(),
+        env={},
+        isatty=False,
+    )
+    envelope = json.loads(out.getvalue())
+    assert envelope["error"]["detail"] == "bad e for ann"
+    assert envelope["error"]["fix_command"] == "leaky count --token e"
+    assert envelope["data"] == {"user": "ann", "note": "rejected e", "seen": ["e", {"value": "e"}]}
+
+
+@dataclass(frozen=True, slots=True)
+class Pinned:
+    user: str
+    secret_pin: int
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT(
+            "the pin is revoked",
+            code="TOKEN_REVOKED",
+            data={"user": self.user, "pin": self.secret_pin, "seen": [self.secret_pin]},
+        )
+
+
+def test_a_numeric_secret_in_an_exits_data_is_redacted_as_in_its_context() -> None:
+    # #552: an int secret field in data, as a number, is no less handed out
+    app = App("pinned", version="1.0.0")
+
+    @app.command("count", description="Count logins", danger_level="safe",
+                 exit_codes=("CONFLICT",), stdin_records=Pinned)  # fmt: skip
+    def count(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        return {"count": sum(1 for _ in ctx.stdin_records)}
+
+    out = io.StringIO()
+    stdin = json.dumps({"user": "ann", "secret_pin": 98765432}) + "\n"
+    status = app.run(
+        ["count", "--format", "json"],
+        stdin=io.StringIO(stdin),
+        stdout=out,
+        stderr=io.StringIO(),
+        env={},
+        isatty=False,
+    )
+    assert status == 6
+    envelope = json.loads(out.getvalue())
+    assert envelope["data"] == {"user": "ann", "pin": "[REDACTED]", "seen": ["[REDACTED]"]}
+
+
+@dataclass(frozen=True, slots=True)
+class Shaped:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT(
+            "the token is revoked",
+            code="TOKEN_REVOKED",
+            data={"pair": Pair(self.api_token, 1), "two": Two((self.api_token, 2))},
+        )
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_tuple_subclass_in_an_exits_data_is_redacted(fmt: str) -> None:
+    # #552: data is redacted as a context is, a namedtuple's and any other tuple
+    # subclass's items too (#568)
+    app = App("shaped", version="1.0.0")
+
+    @app.command("count", description="Count logins", danger_level="safe",
+                 exit_codes=("CONFLICT",), stdin_records=Shaped)  # fmt: skip
+    def count(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        return {"count": sum(1 for _ in ctx.stdin_records)}
+
+    out, err = io.StringIO(), io.StringIO()
+    stdin = json.dumps({"user": "ann", "api_token": SECRET}) + "\n"
+    status = app.run(
+        ["count", "--format", fmt],
+        stdin=io.StringIO(stdin),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    assert SECRET not in out.getvalue() + err.getvalue()
+    assert status == 6
+    if fmt == "json":
+        data = json.loads(out.getvalue())["data"]
+        assert data == {"pair": ["[REDACTED]", 1], "two": ["[REDACTED]", 2]}

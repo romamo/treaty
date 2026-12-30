@@ -46,7 +46,7 @@ from ._flags import apply_scalar, inferred_secret
 from ._lines import Lines
 from ._parse import check_json_base
 from ._protect import SOURCE_KEY, TRUSTED_KEY, protect
-from ._redact import MIN_REDACTED, line_fragments, replacer, scrub, scrub_fields
+from ._redact import MIN_REDACTED, line_fragments, redacted, replacer, scrub, scrub_fields
 from ._scalars import ScalarRegistry
 from ._schema import JsonSchema, schema_for
 from ._types import Classified, FlagType, classify, type_hints
@@ -163,16 +163,29 @@ class RecordSpec:
         return spellings | line_fragments(spellings, MIN_REDACTED)
 
     def _scrub(self, exc: CliExit, spellings: set[str]) -> None:
-        """Replace in ``exc``'s message, suggestion and context every one of ``spellings``,
-        the record's secret-named fields' values"""
+        """Replace in ``exc``'s message, detail, suggestion, fix command, fix required,
+        conflict id, context and data every one of ``spellings``, the record's secret-named
+        fields' values (#547, #552)"""
         if not spellings:
             return
         redact = replacer(spellings)
         exc.message = redact(exc.message)
         exc.args = (exc.message,)  # str(exc), as a traceback writes it
+        if isinstance(exc.detail, str):
+            exc.detail = redact(exc.detail)
         if exc.suggestion is not None:
             exc.suggestion = redact(exc.suggestion)
+        if isinstance(exc.fix_command, str):
+            # Still the same command, its secret argument written [REDACTED]
+            exc.fix_command = redact(exc.fix_command)
+        if isinstance(exc.fix_required, str):
+            exc.fix_required = redact(exc.fix_required)
+        if isinstance(exc.conflict_id, str):
+            exc.conflict_id = redact(exc.conflict_id)
         exc.context = scrub_fields(exc.context, redact)
+        # As redacted makes any JSON value: a namedtuple stays one, another tuple subclass
+        # with a secret becomes a list, and a dataclass is left as it is (#568)
+        exc.data = redacted(exc.data, redact)
 
     def _build(
         self, value: dict[str, object], values: dict[str, object], line: int, crashed: set[str]
