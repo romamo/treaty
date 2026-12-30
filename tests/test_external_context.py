@@ -7,11 +7,11 @@ import io
 import json
 import random
 import sys
-from collections import deque
+from collections import UserDict, deque
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 
 from conftest import spec_validator
 
@@ -809,3 +809,32 @@ def test_a_set_written_by_its_text_on_a_stderr_line_is_invalid_exit() -> None:
         assert code == 1 and "INVALID_EXIT" in plain.getvalue(), how
     # A set with no External in its items' text or repr is written as before
     assert not holds_external({"v": {1, "a", (2, 3)}})
+
+
+class Kept(UserDict[object, object]):
+    pass
+
+
+def test_a_mapping_not_a_dict_written_by_its_text_on_a_stderr_line_is_invalid_exit() -> None:
+    # A stderr line writes a mapping that is no dict as str(...), each key and value by its
+    # repr, where json_safe writes each by its text: External(value='secret') printed
+    app = App("runner", version="1.0.0")
+    values: dict[str, object] = {
+        "proxy": MappingProxyType({"k": Masked()}),
+        "key": MappingProxyType({Masked(): 1}),
+        "user": Kept({"k": Masked()}),
+        "listed": [Kept({"k": Masked()})],
+    }
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: How, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": values[args.how]})
+
+    for how in values:
+        plain = io.StringIO()
+        argv = ["go", "--how", how, "--format", "plain"]
+        code = app.run(argv, stdout=plain, stderr=plain, env={})
+        assert "External(" not in plain.getvalue() and "secret" not in plain.getvalue(), how
+        assert code == 1 and "INVALID_EXIT" in plain.getvalue(), how
+    # One with no External in its items' text or repr is written as before
+    assert not holds_external({"v": MappingProxyType({"a": 1}), "u": Kept({"b": (2,)})})
