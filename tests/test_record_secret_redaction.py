@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from treaty import App, Batch, Ctx, Exit, Item, NoArgs, ParseError
+from treaty import App, Batch, CliExit, Ctx, Exit, Item, NoArgs, ParseError
 from treaty._values import InvalidValue
 
 SECRET = "tok-9f8e7d6c5b4a"
@@ -571,3 +571,46 @@ def test_a_dataclass_in_an_exits_data_is_redacted(command: str, fmt: str) -> Non
     if fmt == "json":
         data = json.loads(out.getvalue())["data"]
         assert data == {"user": "ann", "note": "seen [REDACTED]"}
+
+
+@dataclass(frozen=True, slots=True)
+class Noted:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT("the token is revoked", code="TOKEN_REVOKED",
+                            data={"note": self.api_token})  # fmt: skip
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_the_data_of_a_caught_exit_from_a_records_post_init_is_redacted(fmt: str) -> None:
+    # A handler that catches the Exit and returns its data writes it in a success
+    # envelope, which the run does not redact as it does an error's: the record path does
+    app = App("noted", version="1.0.0")
+
+    @app.command("count", description="Count logins", danger_level="safe",
+                 exit_codes=(), stdin_records=Noted)  # fmt: skip
+    def count(args: NoArgs, ctx: Ctx) -> dict[str, object]:
+        try:
+            list(ctx.stdin_records)
+        except CliExit as exc:
+            return {"caught": exc.data}
+        return {}
+
+    out, err = io.StringIO(), io.StringIO()
+    stdin = json.dumps({"user": "ann", "api_token": SECRET}) + "\n"
+    status = app.run(
+        ["count", "--format", fmt],
+        stdin=io.StringIO(stdin),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    assert status == 0
+    assert SECRET not in out.getvalue() + err.getvalue()
+    if fmt == "json":
+        assert json.loads(out.getvalue())["data"] == {"caught": {"note": "[REDACTED]"}}
+    else:
+        assert "caught.note: [REDACTED]" in out.getvalue()
