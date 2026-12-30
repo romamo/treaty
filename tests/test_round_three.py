@@ -604,6 +604,49 @@ def test_huge_ints_are_errors_not_crashes_in_process_and_in_output() -> None:
     assert code == 1 and env["error"]["code"] == "INVALID_OUTPUT"
 
 
+HUGE = 10**5000
+HUGE_TEXT = f"an integer of {HUGE.bit_length()} bits"
+
+
+@pytest.mark.parametrize(
+    ("context", "shown"),
+    [
+        ({"n": HUGE}, f"n: {HUGE_TEXT}"),
+        ({"n": -HUGE}, f"n: {HUGE_TEXT}"),
+        ({"n": [1, (HUGE,)]}, f'n: 1, ["{HUGE_TEXT}"]'),
+        ({"n": {HUGE: 1}}, f'n: {{"{HUGE_TEXT}": 1}}'),
+    ],
+)
+@pytest.mark.parametrize("argv", [["go"], ["go", "--format", "plain"]])
+def test_a_huge_int_in_an_error_context_is_described_at_a_terminal(
+    context: dict[str, object], shown: str, argv: list[str]
+) -> None:
+    """#626: an int past the digit limit refuses str(), so the stderr error line writes it
+    as the envelope does, never raising out of App.run"""
+    app = App("hg", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context=context)
+
+    code, _, text = run(app, argv, isatty=True)
+    assert code == 1 and f"  {shown}\n" in text
+    if not isinstance(context["n"], dict):  # the envelope spells it the same way
+        _, [env], _ = run(app, ["go"])
+        assert HUGE_TEXT in json.dumps(env["error"]["context"])
+
+
+def test_redaction_describes_a_huge_int_instead_of_spelling_it() -> None:
+    from treaty._redact import redacted, scrub
+
+    def hide(text: str) -> str:
+        return text.replace("123456", "[REDACTED]")
+
+    assert redacted({HUGE: [-HUGE]}, hide) == {HUGE_TEXT: [HUGE_TEXT]}
+    assert scrub("n", {"m": HUGE, HUGE: 1}, hide) == {"m": HUGE_TEXT, HUGE_TEXT: 1}
+    assert redacted(123456, hide) == "[REDACTED]"
+
+
 def test_prune_skips_foreign_entries_and_keeps_going(tmp_path: Path) -> None:
     import time as clock
 

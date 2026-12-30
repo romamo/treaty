@@ -9,6 +9,7 @@ using the narrower ``secret_field`` so ``author`` and ``token_count`` stay reada
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import cast
 
@@ -207,6 +208,10 @@ def _number(value: object, redact: Callable[[str], str]) -> object:
     A bool is no number here: ``True`` is not the secret 1"""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return value
+    if isinstance(value, int) and _unspellable(value):
+        # str() refuses it, and no secret flag holds one that long: written as the
+        # envelope writes it (#626)
+        return _described(value)
     spellings = {str(value)}
     if isinstance(value, float) and value.is_integer():
         spellings.add(str(int(value)))
@@ -219,6 +224,27 @@ def _number(value: object, redact: Callable[[str], str]) -> object:
 
 _EXACT_FLOAT = 2**53
 """The largest integer every float spells exactly"""
+
+
+def _unspellable(value: int) -> bool:
+    """An int past the interpreter's digit limit, which ``str()`` refuses (0 is no limit).
+    Read, never raised: treaty sets no process-wide limit (D-21)"""
+    limit = sys.get_int_max_str_digits()
+    return limit > 0 and value.bit_length() > limit * 3 and abs(value) >= 10**limit
+
+
+def _described(value: int) -> str:
+    """A huge int as the envelope's context writes it"""
+    from ._parse import describe_number  # _parse imports this module through _flags
+
+    return describe_number(value)
+
+
+def _name(key: object) -> str:
+    """A mapping key as the text a secret name is read from"""
+    if isinstance(key, int) and not isinstance(key, bool) and _unspellable(key):
+        return _described(key)
+    return str(key)
 
 
 def _keyed(
@@ -322,7 +348,7 @@ def _scrub_fields(
     redact: Callable[[str], str],
     path: frozenset[int],
 ) -> dict[str, object]:
-    entries = ((k, _scrub(str(k), v, redact, path)) for k, v in fields.items())
+    entries = ((k, _scrub(_name(k), v, redact, path)) for k, v in fields.items())
     return cast(dict[str, object], _keyed(entries, redact))
 
 
