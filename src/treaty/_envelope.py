@@ -46,7 +46,9 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
     """Error context is diagnostic and holds whatever a parser or handler put there:
     rejected input (NaN, an int too long for ``str()``, deep nesting) or objects such
     as a Decimal or Path. Everything becomes JSON; unknown objects become their text,
-    ``[UNPRINTABLE]`` when their ``__str__`` raises, a second such key ``[UNPRINTABLE]#2``.
+    ``[UNPRINTABLE]`` when their ``__str__`` raises. A mapping key whose text an earlier
+    key took, such as ``"1"`` after ``1`` or a second ``[UNPRINTABLE]``, is suffixed
+    ``#2``, ``#3``, and so on, as the redaction walk's are (#589).
     A container met again inside itself becomes ``[CYCLE]`` there (#583). With
     ``keep_keys``, a mapping key json.dumps spells itself (``True``, ``None``, ``1.5``)
     stays as it is, so a terminal still prints it as JSON spells it (#606)"""
@@ -87,16 +89,13 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
             return CYCLE
         if isinstance(value, Mapping):
             shown: dict[object, object] = {}
-            placed: set[str] = set()  # the keys a placeholder took, which no later key overwrites
             for k, v in value.items():
                 text = key(k)
                 if not isinstance(text, str):  # a key keep_keys kept
                     shown[text] = safe(v, depth + 1, inner)
                     continue
-                spelled = unique(text, shown) if text == UNPRINTABLE or text in placed else text
-                if text == UNPRINTABLE:
-                    placed.add(spelled)
-                shown[spelled] = safe(v, depth + 1, inner)
+                # A key whose text another took, such as "1" after 1, is suffixed (#589)
+                shown[unique(text, shown)] = safe(v, depth + 1, inner)
             return shown
         return [safe(v, depth + 1, inner) for v in value]
 
