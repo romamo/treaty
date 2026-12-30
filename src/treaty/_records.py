@@ -50,7 +50,6 @@ from ._redact import (
     MIN_REDACTED,
     LearnedSecrets,
     line_fragments,
-    redacted,
     replacer,
     scrub,
     scrub_fields,
@@ -174,11 +173,12 @@ class RecordSpec:
         return spellings | line_fragments(spellings, MIN_REDACTED)
 
     def _scrub(self, exc: CliExit, spellings: set[str]) -> None:
-        """Replace in ``exc``'s message, detail, suggestion, fix command, fix required,
-        conflict id and data every one of ``spellings``, the record's secret-named fields'
-        values (#547, #552). Its context has only the values under secret-named keys
-        masked here: the run serializes it before it redacts ``spellings``, which it holds
-        too, as for any ``Exit``, so a set is refused whatever it holds (#597)"""
+        """Replace in ``exc``'s message, detail, suggestion, fix command, fix required and
+        conflict id every one of ``spellings``, the record's secret-named fields' values
+        (#547, #552). Its context has only the values under secret-named keys masked here,
+        and its data is left as it is: the run serializes each before it redacts
+        ``spellings``, which it holds too, so a set is refused whatever it holds (#597,
+        #641) and a dataclass's fields are redacted (#560)"""
         if not spellings:
             return
         redact = replacer(spellings)
@@ -198,10 +198,6 @@ class RecordSpec:
         # Redacted, a set holding a secret would become a list the strict serializer lets
         # through, where a clean one is refused with INVALID_EXIT
         exc.context = scrub_fields(exc.context)
-        # As redacted makes any JSON value: a namedtuple stays one, another tuple subclass
-        # with a secret becomes a list, and a dataclass is left as it is (#568). Data is
-        # no error context: written whole, never cut at json_safe's depth (#584)
-        exc.data = redacted(exc.data, redact, cut=False)
 
     def _build(
         self,
