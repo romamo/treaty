@@ -13,7 +13,7 @@ import sys
 from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import cast
 
-from ._envelope import strip_7bit_escapes, strip_escapes
+from ._envelope import UNPRINTABLE, printed, strip_7bit_escapes, strip_escapes
 
 REDACTED = "[REDACTED]"
 MIN_REDACTED = 4
@@ -136,10 +136,11 @@ _CONTAINERS = (dict, list, tuple, set, frozenset)
 def _set(value: set[object] | frozenset[object], old: list[object], items: list[object]) -> object:
     """A set with its items redacted (#573): left as it is with nothing to hide, so a
     scalar's ``serialize=`` still gets it, else a list of the redacted items sorted by
-    their text, since two may now be equal and a set has no order of its own"""
+    their text, since two may now be equal and a set has no order of its own; an item
+    whose ``__str__`` raises sorts as ``[UNPRINTABLE]`` (#585)"""
     if _kept(items, old):
         return value
-    return sorted(items, key=str)
+    return sorted(items, key=printed)
 
 
 def _items(value: tuple[object, ...]) -> list[object] | None:
@@ -244,7 +245,7 @@ def _name(key: object) -> str:
     """A mapping key as the text a secret name is read from"""
     if isinstance(key, int) and not isinstance(key, bool) and _unspellable(key):
         return _described(key)
-    return str(key)
+    return printed(key)
 
 
 def _keyed(
@@ -254,7 +255,8 @@ def _keyed(
     a key is no less handed out. Two keys that redact to the same text both stay, the
     later one as ``[REDACTED]#2``, ``#3``, and so on, never one overwriting the other. A
     key of another type, such as a tuple, is read by its ``str``, the text it is printed
-    as once made JSON, and replaced by that text redacted if it holds a secret"""
+    as once made JSON, and replaced by that text redacted if it holds a secret, or by
+    ``[UNPRINTABLE]`` when its ``__str__`` raises (#585)"""
     shown: dict[object, object] = {}
     for key, value in items:
         if isinstance(key, str):
@@ -262,8 +264,9 @@ def _keyed(
         elif isinstance(key, (int, float)):
             new = _number(key, redact)
         else:
-            text = str(key)
-            new = key if redact(text) == text else redact(text)
+            text = printed(key)
+            # one whose __str__ raises is its placeholder, so a second one is suffixed
+            new = key if text != UNPRINTABLE and redact(text) == text else redact(text)
         if new in shown:
             n = 2
             while f"{new}#{n}" in shown:

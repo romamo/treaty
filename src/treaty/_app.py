@@ -123,6 +123,7 @@ from ._envelope import (
     clean,
     json_safe,
     open_escape,
+    printed,
     serialize,
     terminal_text,
     visible,
@@ -4144,19 +4145,20 @@ def _sees_tags(render: Rendering) -> bool:
 def _context_text(value: object) -> str:
     """An error context value as a stderr line prints it: text, never a Python repr
     (#358). A list joins its items with ", ", a boolean and null are spelled as JSON
-    spells them, and a mapping, or a list or mapping in a list, is compact JSON"""
+    spells them, and a mapping, or a list or mapping in a list, is compact JSON. An object
+    whose ``__str__`` raises is ``[UNPRINTABLE]`` (#585)"""
     if isinstance(value, str):
         return value
     if isinstance(value, (list, tuple)):
         return ", ".join(
-            json.dumps(_text_keys(v, 0, frozenset()), ensure_ascii=False, default=str)
+            json.dumps(_text_keys(v, 0, frozenset()), ensure_ascii=False, default=printed)
             if isinstance(v, (list, tuple, dict))
             else _context_text(v)
             for v in value
         )
     if isinstance(value, (bool, dict)) or value is None:
-        return json.dumps(_text_keys(value, 0, frozenset()), ensure_ascii=False, default=str)
-    return str(value)
+        return json.dumps(_text_keys(value, 0, frozenset()), ensure_ascii=False, default=printed)
+    return printed(value)
 
 
 # The mapping keys json.dumps spells itself; it refuses any other, such as a tuple (#591)
@@ -4177,7 +4179,7 @@ def _text_keys(value: object, depth: int, path: frozenset[int]) -> object:
         return value
     if isinstance(value, dict):
         return {
-            (k if isinstance(k, _JSON_KEYS) else str(k)): _text_keys(v, depth + 1, inner)
+            (k if isinstance(k, _JSON_KEYS) else printed(k)): _text_keys(v, depth + 1, inner)
             for k, v in value.items()
         }
     return [_text_keys(v, depth + 1, inner) for v in value]
