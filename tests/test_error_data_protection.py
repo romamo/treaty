@@ -302,6 +302,66 @@ def test_an_array_nested_in_a_credential_named_array_masks_its_text_by_the_key()
     }
 
 
+@dataclass(slots=True)
+class Loop:
+    name: str
+    items: list[object]
+
+
+def cyclic_app() -> App:
+    app = App("loops", version="1.0.0")
+    app.exit_code("BAD", 79, description="Bad", retryable=False, side_effects="none")
+
+    @app.command("dict", description="Dict", danger_level="safe", exit_codes=["BAD"])
+    def a_dict(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        d: dict[str, object] = {"key": Key("a", SECRET)}
+        d["self"] = d
+        raise Exit.BAD("bad", data=d)
+
+    @app.command("list", description="List", danger_level="safe", exit_codes=["BAD"])
+    def a_list(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        items: list[object] = [Key("a", SECRET)]
+        items.append(items)
+        raise Exit.BAD("bad", data=items)
+
+    @app.command("dataclass", description="Dataclass", danger_level="safe", exit_codes=["BAD"])
+    def a_dataclass(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        loop = Loop("l", [])
+        loop.items.append(loop)
+        raise Exit.BAD("bad", data={"loop": loop})
+
+    @app.command("shared", description="Shared", danger_level="safe", exit_codes=["BAD"])
+    def shared(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        keys = [Key("a", SECRET)]
+        raise Exit.BAD("bad", data={"one": keys, "two": {"again": keys}})
+
+    return app
+
+
+def test_exit_data_that_contains_itself_is_an_invalid_exit_not_a_crash() -> None:
+    # As in an exit's context: a cycle has no JSON form (#631)
+    for name in ("dict", "list", "dataclass"):
+        out, err = io.StringIO(), io.StringIO()
+        app = cyclic_app()
+        code = app.run([name], stdin=io.StringIO(""), stdout=out, stderr=err, env={}, isatty=False)
+        env = json.loads(out.getvalue().splitlines()[-1])
+        assert env["error"]["code"] == "INVALID_EXIT", (name, env["error"])
+        assert "contains itself" in env["error"]["message"], name
+        assert code == 1 and env["ok"] is False and env["data"] is None
+
+
+def test_a_value_shared_twice_in_exit_data_is_no_cycle_and_keeps_its_declarations() -> None:
+    out = io.StringIO()
+    app = cyclic_app()
+    code = app.run(
+        ["shared"], stdin=io.StringIO(""), stdout=out, stderr=io.StringIO(), env={}, isatty=False
+    )
+    env = json.loads(out.getvalue().splitlines()[-1])
+    assert code == 79 and env["error"]["code"] == "BAD"
+    masked = [{"id": "a", "material": MASKED}]
+    assert env["data"] == {"one": masked, "two": {"again": masked}}
+
+
 def test_a_destructive_preview_refused_without_confirmation_masks_its_data() -> None:
     code, env = envelope(["delete"])
     assert code == 2 and env["error"]["code"] == "CONFIRMATION_REQUIRED"
