@@ -5446,7 +5446,8 @@ class _Run:
     ) -> None:
         """A JSON object in JSON and NDJSON mode, ``message key=value`` otherwise, with the
         trace"""
-        safe = scrub_fields({k: json_safe(v) for k, v in fields.items()}, redact)
+        # json_safe cut each field from its own root, as on main: not cut a level sooner (#584)
+        safe = scrub_fields({k: json_safe(v) for k, v in fields.items()}, redact, cut=False)
         if mode in MACHINE:
             record = {"level": level.value, "message": redact(message), "fields": safe}
             if self.trace_id is not None:

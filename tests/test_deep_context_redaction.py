@@ -136,3 +136,25 @@ def test_the_walks_cut_past_the_depth_limit_and_keep_what_is_within_it() -> None
     assert scrub_fields({"within": nested(31, WORD)}, redact) == {
         "within": nested(31, "[REDACTED]")
     }
+
+
+def test_a_log_field_is_cut_where_json_safe_cuts_it_not_a_level_sooner() -> None:
+    """json_safe already cut each ctx.log field from its own root; the scrub after it
+    counts the field as depth 1 and would cut it once more, a level shallower"""
+    app = App("bean", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        ctx.log("deep", within=nested(32, WORD), past=nested(40, "leaf"))
+        return {"n": 1}
+
+    err = io.StringIO()
+    app.run(
+        ["go", "--format", "json", "--verbose"],
+        stdout=io.StringIO(),
+        stderr=err,
+        env={"BEAN_AUDIT_LOG": "0"},
+        isatty=False,
+    )
+    (line,) = [json.loads(x) for x in err.getvalue().splitlines() if '"deep"' in x]
+    assert line["fields"] == {"within": nested(32, WORD), "past": nested(33, "...")}

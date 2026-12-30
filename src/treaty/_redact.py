@@ -300,11 +300,13 @@ def scrub(key: str, value: object, redact: Callable[[str], str] = _unchanged) ->
     audit log (REQ-O-030) must call. A container that holds itself becomes ``[CYCLE]``
     where it comes back (#580), and what lies deeper than ``json_safe``'s limit becomes
     ``...`` (#584)"""
-    return _scrub(key, value, redact, frozenset())
+    return _scrub(key, value, redact, frozenset(), True)
 
 
-def _scrub(key: str, value: object, redact: Callable[[str], str], path: frozenset[int]) -> object:
-    if len(path) > _MAX_DEPTH:  # one id per container above, so its size is the depth
+def _scrub(
+    key: str, value: object, redact: Callable[[str], str], path: frozenset[int], cut: bool
+) -> object:
+    if cut and len(path) > _MAX_DEPTH:  # one id per container above, so its size is the depth
         return CUT
     if secret_name(key):
         return REDACTED
@@ -316,12 +318,12 @@ def _scrub(key: str, value: object, redact: Callable[[str], str], path: frozense
     if inner is None:
         return CYCLE
     if isinstance(value, dict):
-        return _scrub_fields(value, redact, inner)
+        return _scrub_fields(value, redact, inner, cut)
     if isinstance(value, list):
-        return [_scrub("", v, redact, inner) for v in value]
+        return [_scrub("", v, redact, inner, cut) for v in value]
     if isinstance(value, (set, frozenset)):
         items = list(value)
-        return _set(value, items, [_scrub("", v, redact, inner) for v in items])
+        return _set(value, items, [_scrub("", v, redact, inner, cut) for v in items])
     # its shape stays, as redacted's does (#562, #568); a namedtuple's items are read under
     # their field names, as a mapping's values are under their keys (#574)
     old = _items(value)
@@ -333,7 +335,10 @@ def _scrub(key: str, value: object, redact: Callable[[str], str], path: frozense
     return _tuple(
         value,
         old,
-        [_scrub(names[i] if i < len(names) else "", v, redact, inner) for i, v in enumerate(old)],
+        [
+            _scrub(names[i] if i < len(names) else "", v, redact, inner, cut)
+            for i, v in enumerate(old)
+        ],
     )
 
 
@@ -359,18 +364,23 @@ def _field_names(value: tuple[object, ...]) -> tuple[str, ...]:
 def scrub_fields(
     fields: Mapping[str, object] | Mapping[object, object],
     redact: Callable[[str], str] = _unchanged,
+    *,
+    cut: bool = True,
 ) -> dict[str, object]:
     """Each field scrubbed under its own name, the names redacted too (#262): a log
-    record's fields, an error's context, an audit entry's arguments"""
-    return _scrub_fields(fields, redact, frozenset({id(fields)}))
+    record's fields, an error's context, an audit entry's arguments. Past ``json_safe``'s
+    limit, a field at depth 1, the rest is ``...`` unless ``cut`` is off: fields
+    ``json_safe`` already cut from their own roots are not cut again (#584)"""
+    return _scrub_fields(fields, redact, frozenset({id(fields)}), cut)
 
 
 def _scrub_fields(
     fields: Mapping[str, object] | Mapping[object, object],
     redact: Callable[[str], str],
     path: frozenset[int],
+    cut: bool,
 ) -> dict[str, object]:
-    entries = ((k, _scrub(_name(k), v, redact, path)) for k, v in fields.items())
+    entries = ((k, _scrub(_name(k), v, redact, path, cut)) for k, v in fields.items())
     return cast(dict[str, object], _keyed(entries, redact))
 
 
