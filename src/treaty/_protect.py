@@ -131,12 +131,19 @@ class Shape:
     of: Mapping[str | int, object]
 
 
-def shape_of(value: object, adapters: OutputAdapters) -> object:
+def shape_of(
+    value: object, adapters: OutputAdapters, open_: frozenset[int] = frozenset()
+) -> object:
     """What ``protect`` walks ``value``'s JSON form as: a dataclass or an output adapter's
-    type is its own; an array or an object holding one is a ``Shape``; else ``object``"""
+    type is its own; an array or an object holding one is a ``Shape``; else ``object``.
+    ``open_`` holds the ids of the containers being walked: one met again inside itself
+    has no shape, and serializing it reports the cycle (#631); a value shared by two
+    branches is no cycle and keeps its shape in both."""
     kind = type(value)
     if dataclasses.is_dataclass(kind) or adapters.for_type(kind) is not None:
         return kind
+    if id(value) in open_:
+        return object
     pairs: list[tuple[str | int, object]]
     if isinstance(value, (list, tuple)):
         pairs = list(enumerate(value))
@@ -145,7 +152,8 @@ def shape_of(value: object, adapters: OutputAdapters) -> object:
         pairs = [(k, v) for k, v in value.items() if isinstance(k, str)]
     else:
         return object
-    of = {k: t for k, v in pairs if (t := shape_of(v, adapters)) is not object}
+    inside = open_ | {id(value)}
+    of = {k: t for k, v in pairs if (t := shape_of(v, adapters, inside)) is not object}
     return Shape(of) if of else object
 
 
