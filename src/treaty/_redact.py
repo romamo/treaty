@@ -495,23 +495,28 @@ class _Index:
 
 
 def _replace_indexed(text: str, indexes: tuple[_Index, ...]) -> str:
-    """Each spelling of ``indexes`` in ``text`` replaced with ``REDACTED``, the longest one
-    that starts at a place first, as ``StreamRedactor``'s alternation does"""
+    """Each spelling of ``indexes`` in ``text`` replaced with ``REDACTED``. Spellings that
+    overlap, such as a shorter one starting left of a longer one, are replaced as one, so
+    none of either is left behind; ones that only touch are replaced one by one"""
     parts: list[str] = []
-    start = at = 0
-    last = len(text) - MIN_REDACTED
-    while at <= last:
+    start = 0
+    span: tuple[int, int] | None = None
+    for at in range(len(text) - MIN_REDACTED + 1):
         longest = 0
         for index in indexes:
             longest = index.longest_at(text, at, longest)
-        if longest:
-            parts += (text[start:at], REDACTED)
-            at = start = at + longest
-        else:
-            at += 1
-    if not parts:
+        if not longest:
+            continue
+        if span is not None and at < span[1]:
+            span = (span[0], max(span[1], at + longest))
+            continue
+        if span is not None:
+            parts += (text[start : span[0]], REDACTED)
+            start = span[1]
+        span = (at, at + longest)
+    if span is None:
         return text
-    parts.append(text[start:])
+    parts += (text[start : span[0]], REDACTED, text[span[1] :])
     return "".join(parts)
 
 
