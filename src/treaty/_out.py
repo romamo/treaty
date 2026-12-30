@@ -165,14 +165,19 @@ def _key_holds_external(key: object) -> bool:
         item = stack.pop()
         if isinstance(item, External):
             return True
-        if not isinstance(item, (Mapping, list, tuple, set, frozenset)) or id(item) in seen:
+        if id(item) in seen:
             continue
-        seen.add(id(item))  # the key keeps each container alive, so no id is reused
         if isinstance(item, Mapping):
             stack.extend(item.keys())
             stack.extend(item.values())
-        else:
+        elif isinstance(item, (list, tuple, set, frozenset)):
             stack.extend(item)
+        elif dataclasses.is_dataclass(item) and not isinstance(item, type):
+            # A dataclass key is written as str(...), each field's repr in it (#616)
+            stack.extend(_field(item, f.name) for f in dataclasses.fields(item))
+        else:
+            continue
+        seen.add(id(item))  # the key keeps each container alive, so no id is reused
     return False
 
 

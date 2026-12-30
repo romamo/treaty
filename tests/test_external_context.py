@@ -309,6 +309,10 @@ def test_holds_external_walks_a_dataclass_instance_not_a_dataclass_class() -> No
     assert holds_external({"v": Holder({"k": (External("x"),)})})
     assert not holds_external({"v": Holder("plain"), "b": Binary(b"\x00")})
     assert not holds_external({"v": Holder, "e": External})
+    # A key is written as its whole text too, a dataclass key's fields and all
+    assert holds_external({Holder(External("x")): 1})
+    assert holds_external({("k", Holder(Holder(External("x")))): 1})
+    assert not holds_external({Holder("plain"): 1, Holder: 2})
 
 
 @dataclass(slots=True)
