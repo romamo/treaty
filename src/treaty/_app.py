@@ -3984,6 +3984,13 @@ def _fallback_context(
     return cast(dict[str, object], redacted(scrubbed, redact))
 
 
+def _redact_text[T](value: T, redact: Callable[[str], str]) -> T:
+    """An error's text field from user code, such as its suggestion, with the run's
+    secret values redacted (#609, #624). None, or a value that is not text, is left as it
+    is, for the check that refuses it; the redactor takes text only"""
+    return cast(T, redact(value)) if isinstance(value, str) else value
+
+
 def _named_secrets(value: object) -> list[object]:
     """The scalar values under a credential name, at any depth. Walked with a stack, not
     recursion: a line may nest as deep as ``json.loads`` accepts (#588), and no depth may
@@ -5754,8 +5761,7 @@ class _Run:
         message, context, suggestion = exc.message, exc.context, exc.suggestion
         if redact is not None:  # after the check above: the redactor takes text only
             message = redact(message)
-            if isinstance(suggestion, str):
-                suggestion = redact(suggestion)
+            suggestion = _redact_text(suggestion, redact)
             # json_safe bounds the depth the redaction walks, as the envelope's own does;
             # keep_keys leaves a True or None key for the terminal to spell as JSON does
             safe = json_safe(context, keep_keys=True)
@@ -6609,7 +6615,8 @@ class _Run:
             sig = CancelSignal("SIGINT", 130)
             return self._cancelled(command.path, sig, started, full_meta, running=running)
         except InputRequired as exc:
-            return self._input_required(exc, started, full_meta)
+            redact = self._redactor(command, args)
+            return self._input_required(exc, redact, started, full_meta)
         except StepError as exc:
             message = f"Command {command.path} broke its step manifest: {exc}"
             return self._broken(command, "INVALID_STEP", message, started, full_meta)
@@ -6979,7 +6986,9 @@ class _Run:
             cancelled = self._cancelled(command.path, sig, started, meta_now, running=running)
             terminal = _ready(cancelled)
         except InputRequired as exc:
-            terminal = functools.partial(self._input_required, exc, started, partial())
+            terminal = functools.partial(
+                self._input_required, exc, self._redactor(command, args), started, partial()
+            )
         except SchemaError as exc:
             message = f"Command {command.path} yielded{_at(exc)} {exc}"
             terminal = functools.partial(
@@ -7099,24 +7108,34 @@ class _Run:
         return Heartbeat(ms / 1000, tick)
 
     def _input_required(
-        self, exc: InputRequired, started: float, meta: Mapping[str, object]
+        self,
+        exc: InputRequired,
+        redact: Callable[[str], str],
+        started: float,
+        meta: Mapping[str, object],
     ) -> Envelope:
         """Exit 4: the run needs an answer only a person at a terminal could give
-        (REQ-F-009, REQ-F-047, REQ-F-055); the suggestion names the flag that gives it"""
+        (REQ-F-009, REQ-F-047, REQ-F-055); the suggestion names the flag that gives it.
+        ``redact`` is the run's redactor: a handler's question, such as ctx.confirm's, and
+        its suggestion may hold a secret value (#624)"""
         kw = {"started": started, "meta": meta}
         misplaced = self._misplaced_external("an InputRequired", exc.context, kw)
         if misplaced is not None:
             return misplaced
         entry = self.app.exits.framework(FrameworkCode.PRECONDITION)
+        suggestion = _redact_text(exc.suggestion, redact)
+        # After the check above, as a ParseError's: json_safe bounds the depth the
+        # redaction walks, and keep_keys leaves a key for the terminal to spell as JSON does
+        context = redacted(json_safe(exc.context, keep_keys=True), redact)
         return self._envelope(
             entry.code.value,
             error=ErrorDetail(
                 code=exc.code,
-                message=exc.message,
+                message=_redact_text(exc.message, redact),
                 retryable=False,
-                context=exc.context,
-                suggestion=exc.suggestion,
-                fix_required=exc.suggestion,
+                context=cast(dict[str, object], context),
+                suggestion=suggestion,
+                fix_required=suggestion,
                 phase="execution",
                 alternatives=exc.alternatives or None,
             ),
@@ -7273,11 +7292,10 @@ class _Run:
                     f"{type(message).__qualname__}; messages are text"
                 )
                 return self._broken(command, "INVALID_EXIT", message, started, meta)
-            suggestion = exc.suggestion
             rejected = ParseError(
                 message,
                 context=cast(dict[str, object], redacted(json_safe(exc.context), redact)),
-                suggestion=redact(suggestion) if isinstance(suggestion, str) else suggestion,
+                suggestion=_redact_text(exc.suggestion, redact),
             )
             return self.after_start(rejected, started=started, meta=meta)
         # The codes the manifest lists for this command without a declaration; any other
@@ -7414,11 +7432,14 @@ class _Run:
                 message=message,
                 retryable=retrying,
                 retries_exhausted=retried or None,
-                detail=exc.detail,
+                # The handler's own text, as its message, may hold a secret value (#624)
+                detail=_redact_text(exc.detail, redact),
                 context=context,
-                suggestion=exc.suggestion if exc.suggestion is not None else entry.suggestion,
+                suggestion=_redact_text(exc.suggestion, redact)
+                if exc.suggestion is not None
+                else entry.suggestion,
                 fix_command=fix,
-                fix_required=exc.fix_required,
+                fix_required=_redact_text(exc.fix_required, redact),
                 hint=auth.hint
                 if auth is not None
                 else exc.hint
@@ -7578,10 +7599,8 @@ class _Run:
             context = _fallback_context(exc.context, redact)
             # A message or suggestion that is not text passes through for arg_error to
             # refuse (#617, #620); text is redacted (#165)
-            message = redact(exc.message) if isinstance(exc.message, str) else exc.message
-            suggestion = exc.suggestion
-            if isinstance(suggestion, str):
-                suggestion = redact(suggestion)
+            message = _redact_text(exc.message, redact)
+            suggestion = _redact_text(exc.suggestion, redact)
             refused = ParseError(message, context=context, suggestion=suggestion, code=exc.code)
             return self.arg_error(refused, started=started, meta=meta)
         except Cancelled as exc:
@@ -7593,15 +7612,17 @@ class _Run:
             needs = "an InputRequired"
             if (misplaced := self._misplaced_external(needs, exc.context, kw)) is not None:
                 return misplaced
+            # The context as an exec_fallback refusal's (#579); _input_required redacts
+            # the message and suggestion
             context = _fallback_context(exc.context, redact)
             needed = InputRequired(
                 exc.code,
-                redact(exc.message),
+                exc.message,
                 suggestion=exc.suggestion,
                 context=context,
                 alternatives=exc.alternatives,
             )
-            return self._input_required(needed, started, meta)
+            return self._input_required(needed, redact, started, meta)
         except (CliExit, NotModified, TimeoutExpired, StepError) as exc:
             # A treaty handler's answers, with no command to answer for: the old CLI broke
             return self._fallback_failed(cmd, exc, redact, started, meta)
