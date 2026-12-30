@@ -514,3 +514,60 @@ def test_a_tuple_subclass_in_an_exits_data_is_redacted(fmt: str) -> None:
     if fmt == "json":
         data = json.loads(out.getvalue())["data"]
         assert data == {"pair": ["[REDACTED]", 1], "two": ["[REDACTED]", 2]}
+
+
+@dataclass(frozen=True, slots=True)
+class Creds:
+    user: str
+    note: str
+
+
+@dataclass(frozen=True, slots=True)
+class Wrapped:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT(
+            "the token is revoked",
+            code="TOKEN_REVOKED",
+            data=Creds(user=self.user, note=f"seen {self.api_token}"),
+        )
+
+
+def wrapped_app() -> App:
+    app = App("wrapped", version="1.0.0")
+
+    @app.command("count", description="Count logins", danger_level="safe",
+                 exit_codes=("CONFLICT",), stdin_records=Wrapped)  # fmt: skip
+    def count(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        return {"count": sum(1 for _ in ctx.stdin_records)}
+
+    @app.command("revoke", description="Revoke logins", danger_level="mutating",
+                 exit_codes=("CONFLICT",), stdin_records=Wrapped)  # fmt: skip
+    def revoke(args: NoArgs, ctx: Ctx) -> Batch[Done]:
+        return Batch([Item(r.user, Done(effect="revoked")) for r in ctx.stdin_records])
+
+    return app
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+@pytest.mark.parametrize("command", ["count", "revoke"])
+def test_a_dataclass_in_an_exits_data_is_redacted(command: str, fmt: str) -> None:
+    # #560: a dataclass is left as it is before the run serializes it, so its strings are
+    # redacted once serialized, its fields kept
+    out, err = io.StringIO(), io.StringIO()
+    stdin = json.dumps({"user": "ann", "api_token": SECRET}) + "\n"
+    status = wrapped_app().run(
+        [command, "--format", fmt],
+        stdin=io.StringIO(stdin),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    assert SECRET not in out.getvalue() + err.getvalue()
+    assert status == 6
+    if fmt == "json":
+        data = json.loads(out.getvalue())["data"]
+        assert data == {"user": "ann", "note": "seen [REDACTED]"}
