@@ -25,6 +25,14 @@ def test_the_longest_spelling_at_a_place_is_replaced_whole() -> None:
     assert growing_replacer({"pin-1234"}, learned)("a xx-pin-1234-yy b") == "a [REDACTED] b"
 
 
+def test_a_secret_overlapping_a_shorter_one_to_its_left_leaves_none_behind() -> None:
+    # Leftmost first alone would replace "aaaab" and leave the rest of the longer secret
+    learned = LearnedSecrets()
+    learned.update({"aaaab"})
+    redact = growing_replacer({"aaabcccccccc"}, learned)
+    assert redact("x aaaabcccccccc y") == "x [REDACTED] y"
+
+
 def test_a_learned_secret_an_escape_splits_is_replaced_as_replacer_does() -> None:
     learned = LearnedSecrets()
     learned.update({"hunter22"})
