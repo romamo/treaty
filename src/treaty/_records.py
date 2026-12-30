@@ -199,8 +199,9 @@ class RecordSpec:
         # through, where a clean one is refused with INVALID_EXIT
         exc.context = scrub_fields(exc.context)
         # As redacted makes any JSON value: a namedtuple stays one, another tuple subclass
-        # with a secret becomes a list, and a dataclass is left as it is (#568)
-        exc.data = redacted(exc.data, redact)
+        # with a secret becomes a list, and a dataclass is left as it is (#568). Data is
+        # no error context: written whole, never cut at json_safe's depth (#584)
+        exc.data = redacted(exc.data, redact, cut=False)
 
     def _build(
         self,

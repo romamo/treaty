@@ -5,8 +5,9 @@ deep part as ``...``, the marker ``json_safe`` writes there."""
 import io
 import json
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 
-from treaty import App, ParseError
+from treaty import App, Ctx, Exit, NoArgs, ParseError
 from treaty._redact import redacted, scrub, scrub_fields
 
 WORD = "sk_live_abcdef"
@@ -78,6 +79,38 @@ def test_deep_exec_fallback_data_is_written_whole() -> None:
     app.run(
         ["exec"],
         stdin=io.StringIO(json.dumps({"_cmd": "old"}) + "\n"),
+        stdout=out,
+        stderr=io.StringIO(),
+        env={},
+        isatty=False,
+    )
+    assert json.loads(out.getvalue())["data"] == {"tree": nested(40, "leaf")}
+
+
+@dataclass(frozen=True, slots=True)
+class Revoked:
+    """A record refusing with data nested past the depth limit"""
+
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT("revoked", code="TOKEN_REVOKED", data={"tree": nested(40, "leaf")})
+
+
+def test_a_deep_exits_data_from_a_record_with_a_secret_is_written_whole() -> None:
+    """A record's Exit data is redacted of its secret fields, never cut: it is no context"""
+    app = App("bean", version="1.0.0")
+
+    @app.command("count", description="Count", danger_level="safe",
+                 exit_codes=("CONFLICT",), stdin_records=Revoked)  # fmt: skip
+    def count(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        return {"count": sum(1 for _ in ctx.stdin_records)}
+
+    out = io.StringIO()
+    app.run(
+        ["count"],
+        stdin=io.StringIO(json.dumps({"user": "ann", "api_token": WORD}) + "\n"),
         stdout=out,
         stderr=io.StringIO(),
         env={},
