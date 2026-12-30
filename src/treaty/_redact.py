@@ -294,13 +294,15 @@ def _unchanged(text: str) -> str:
     return text
 
 
-def scrub(key: str, value: object, redact: Callable[[str], str] = _unchanged) -> object:
+def scrub(
+    key: str, value: object, redact: Callable[[str], str] = _unchanged, *, cut: bool = True
+) -> object:
     """A JSON value on its way to a log or stderr: ``[REDACTED]`` under a secret name at
     any depth, and ``redact`` applied to every other string and number. The single entry point the
     audit log (REQ-O-030) must call. A container that holds itself becomes ``[CYCLE]``
     where it comes back (#580), and what lies deeper than ``json_safe``'s limit becomes
-    ``...`` (#584)"""
-    return _scrub(key, value, redact, frozenset(), True)
+    ``...`` (#584), unless ``cut`` is off: a command's ``data`` is written whole"""
+    return _scrub(key, value, redact, frozenset(), cut)
 
 
 def _scrub(
