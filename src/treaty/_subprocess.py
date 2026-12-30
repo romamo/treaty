@@ -32,7 +32,7 @@ from typing import IO, Any, Literal
 from ._atomic import exclusive, write_atomic
 from ._errors import CliExit, RegistrationError
 from ._out import External
-from ._redact import StreamRedactor
+from ._redact import LearnedSecrets, StreamRedactor
 from ._session import BACKGROUND_DIR, Session, SessionRoot, private_dir
 from ._signals import Cancelled, CancelSignal
 from ._timeout import Timeout
@@ -197,6 +197,7 @@ class Processes:
         echo: Callable[[str], None] | None = None,
         child_log: Callable[[str], None] | None = None,
         secrets: Callable[[], Collection[str]] | None = None,
+        learned: LearnedSecrets | None = None,
     ) -> None:
         self.env = dict(env)
         self.echo = echo
@@ -207,6 +208,9 @@ class Processes:
         self.secrets = secrets
         """The spellings a streamed child's lines are redacted of before ``echo``, read
         when a stream starts; a line the stream splits is redacted across the split"""
+        self.learned = learned
+        """The secrets the run learns as it goes, its records' (#565): a streamed child's
+        lines are redacted of them too, as they are at each line, never copied (#576)"""
         self.session = session
         """The run's temp directory, the children's ``TMPDIR`` and pid file (REQ-F-030)"""
         self.cwd = cwd
@@ -307,7 +311,7 @@ class Processes:
                     follow = _Follow(procs[-1])
                     secrets = () if self.secrets is None else self.secrets()
                     echo = self.child_log if stream is Stream.ALWAYS else self.echo
-                    out, tail = follow.wait(end, echo, argvs[-1], secrets)
+                    out, tail = follow.wait(end, echo, argvs[-1], secrets, self.learned)
                     procs[-1].wait(timeout=_left(end))
                 else:
                     raw, _ = procs[-1].communicate(timeout=_left(end))
@@ -616,12 +620,13 @@ class _Follow:
         echo: Callable[[str], None] | None,
         argv: tuple[str, ...],
         secrets: Collection[str] = (),
+        learned: LearnedSecrets | None = None,
     ) -> tuple[str, str]:
-        """Echo each line until both pipes close, redacted of ``secrets``; the tails of
-        stdout and stderr. ``subprocess.TimeoutExpired`` once ``end`` passes, as
-        ``communicate`` raises"""
+        """Echo each line until both pipes close, redacted of ``secrets`` and ``learned``;
+        the tails of stdout and stderr. ``subprocess.TimeoutExpired`` once ``end`` passes,
+        as ``communicate`` raises"""
         tails = ["", ""]
-        redactors = [StreamRedactor(secrets), StreamRedactor(secrets)]
+        redactors = [StreamRedactor(secrets, learned), StreamRedactor(secrets, learned)]
         open_pipes = len(self._readers)
         while open_pipes:
             left = _left(end)

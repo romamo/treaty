@@ -8,9 +8,11 @@ using the narrower ``secret_field`` so ``author`` and ``token_count`` stay reada
 
 from __future__ import annotations
 
+import functools
 import re
 import sys
-from collections.abc import Callable, Collection, Iterable, Mapping
+import threading
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from typing import cast
 
 from ._envelope import UNPRINTABLE, printed, strip_7bit_escapes, strip_escapes
@@ -360,24 +362,41 @@ def _scrub_fields(
 
 
 class StreamRedactor:
-    """One streamed pipe's text, redacted as it arrives in pieces (``ctx.run(stream=True)``).
+    """One streamed pipe's text, redacted as it arrives in pieces (``ctx.run(stream=True)``)
+    of ``fixed``, the run's own secrets, and of ``learned``, the run's growing set, read
+    as it is at each piece: matched against its index, never copied or compiled, so a
+    stream costs no more however many secrets the run has learned (#576). While nothing is
+    learned, ``fixed`` alone are matched, by one regex, as ``growing_replacer`` does.
 
     A line longer than the stream's split arrives as several pieces, and a secret can be
     cut between two. Of a piece that does not end its line, the last ``longest - 1``
-    characters are held back and read with the next piece, so a secret that starts in
-    what is let through always ends in it too, and is replaced whole"""
+    characters are held back and read with the next piece, ``longest`` as it is then, a
+    secret another thread learned since the stream started included. So a secret that
+    starts in what is let through always ends in it too, and is replaced whole"""
 
-    def __init__(self, spellings: Collection[str]) -> None:
-        ordered = sorted({s for s in spellings if s}, key=len, reverse=True)
+    def __init__(self, fixed: Collection[str], learned: LearnedSecrets | None = None) -> None:
+        ordered = sorted(set(fixed), key=len, reverse=True)
         self._pattern = re.compile("|".join(map(re.escape, ordered))) if ordered else None
-        self._hold = len(ordered[0]) - 1 if ordered else 0
+        self._learned = learned
+        self._indexes = (_Index(ordered),) if learned is None else (_Index(ordered), learned.index)
         self._held = ""
 
     def feed(self, text: str, *, ended: bool) -> str | None:
         """The redacted text to echo now: all of it once ``ended``, else what can be let
         through, or ``None`` while it is all held"""
         buffer = self._held + text
-        cut = len(buffer) if ended else max(len(buffer) - self._hold, 0)
+        hold = max(max(index.longest for index in self._indexes) - 1, 0)
+        cut = len(buffer) if ended else max(len(buffer) - hold, 0)
+        if self._learned is not None and self._learned.index:
+            let_through, cut = _redacted_until(buffer, self._indexes, cut)
+        else:
+            let_through, cut = self._matched(buffer, cut)
+        self._held = buffer[cut:]
+        return let_through if ended or let_through else None
+
+    def _matched(self, buffer: str, cut: int) -> tuple[str, int]:
+        """``buffer`` up to ``cut`` with each fixed secret replaced, and where it ended: a
+        match begun before ``cut`` is let through whole"""
         parts: list[str] = []
         start = 0
         if self._pattern is not None:
@@ -386,11 +405,9 @@ class StreamRedactor:
                     break
                 parts += (buffer[start : match.start()], REDACTED)
                 start = match.end()
-                cut = max(cut, start)  # a match begun before the cut is let through whole
+                cut = max(cut, start)
         parts.append(buffer[start:cut])
-        self._held = buffer[cut:]
-        let_through = "".join(parts)
-        return let_through if ended or let_through else None
+        return "".join(parts), cut
 
     def flush(self) -> str | None:
         """What is still held when the pipe closes, redacted"""
@@ -412,6 +429,13 @@ def replacer(spellings: Collection[str]) -> Callable[[str], str]:
             text = text.replace(spelling, REDACTED)
         return text
 
+    return _through_escapes(replaced)
+
+
+def _through_escapes(replaced: Callable[[str], str]) -> Callable[[str], str]:
+    """``replaced``, applied to the text and, while it holds terminal escapes, to the text
+    without them too (``replacer``)"""
+
     def redact(text: str) -> str:
         text = replaced(text)
         while "\x1b" in text or "\x9b" in text or "\x9d" in text:
@@ -427,20 +451,151 @@ def replacer(spellings: Collection[str]) -> Callable[[str], str]:
     return redact
 
 
-def growing_replacer(fixed: Collection[str], learned: set[str]) -> Callable[[str], str]:
-    """``replacer`` of ``fixed`` and ``learned``, a set the run adds to as it goes, such as
-    the secret spellings of each ``stdin_records=`` record that failed to build (#557).
-    Rebuilt when ``learned`` grows, so a spelling learned after this was made, on another
-    thread too, is replaced from then on"""
-    built = (0, replacer(fixed))
+class _Bucket:
+    """The spellings of one ``_Index`` that start with the same ``MIN_REDACTED``
+    characters, by length, the longest length first"""
+
+    __slots__ = ("by_length", "lengths")
+
+    def __init__(self) -> None:
+        self.by_length: dict[int, set[str]] = {}
+        self.lengths: tuple[int, ...] = ()
+
+
+class _Index:
+    """Spellings, each at least ``MIN_REDACTED`` long, found in a text in one pass whose
+    work per character stays the same however many are indexed: the text's next
+    ``MIN_REDACTED`` characters pick a bucket, then one set lookup per length in it.
+
+    ``add`` is the caller's to serialize; reading needs no lock: a length is in
+    ``by_length`` before ``lengths`` names it, a bucket is whole before it is filed, and
+    ``longest`` counts a spelling before it can be found"""
+
+    def __init__(self, spellings: Iterable[str] = ()) -> None:
+        self._buckets: dict[str, _Bucket] = {}
+        self.longest = 0
+        """The length of the longest spelling indexed, 0 while there is none"""
+        for spelling in spellings:
+            self.add(spelling)
+
+    def add(self, spelling: str) -> None:
+        if len(spelling) < MIN_REDACTED:
+            raise ValueError(f"a redacted spelling is at least {MIN_REDACTED} characters long")
+        self.longest = max(self.longest, len(spelling))
+        key = spelling[:MIN_REDACTED]
+        bucket = self._buckets.get(key)
+        fresh = bucket is None
+        if bucket is None:
+            bucket = _Bucket()
+        size = len(spelling)
+        same = bucket.by_length.get(size)
+        if same is None:
+            bucket.by_length[size] = {spelling}
+            bucket.lengths = tuple(sorted((*bucket.lengths, size), reverse=True))
+        else:
+            same.add(spelling)
+        if fresh:
+            self._buckets[key] = bucket
+
+    def __bool__(self) -> bool:
+        return bool(self._buckets)
+
+    def longest_at(self, text: str, at: int, longer_than: int) -> int:
+        """The length of the longest spelling at ``at`` in ``text`` longer than
+        ``longer_than``, else ``longer_than``"""
+        bucket = self._buckets.get(text[at : at + MIN_REDACTED])
+        if bucket is not None:
+            for size in bucket.lengths:
+                if size <= longer_than:
+                    break
+                if text[at : at + size] in bucket.by_length[size]:
+                    return size
+        return longer_than
+
+
+def _replace_indexed(text: str, indexes: tuple[_Index, ...]) -> str:
+    """Each spelling of ``indexes`` in ``text`` replaced with ``REDACTED``. Spellings that
+    overlap, such as a shorter one starting left of a longer one, are replaced as one, so
+    none of either is left behind; ones that only touch are replaced one by one"""
+    return _redacted_until(text, indexes, len(text))[0]
+
+
+def _redacted_until(text: str, indexes: tuple[_Index, ...], cut: int) -> tuple[str, int]:
+    """``text`` up to ``cut`` with each spelling of ``indexes`` replaced, as
+    ``_replace_indexed`` replaces them, and where it ended. A spelling begun before
+    ``cut`` is replaced whole, past it too. A run of overlapping spellings that reaches
+    past ``cut`` ends it where the run starts instead: a spelling overlapping its end may
+    not have arrived yet (``StreamRedactor``)"""
+    parts: list[str] = []
+    start = 0
+    span: tuple[int, int] | None = None
+    for at in range(len(text) - MIN_REDACTED + 1):
+        if span is not None and at >= span[1]:
+            if span[1] > cut:
+                break
+            parts += (text[start : span[0]], REDACTED)
+            start = span[1]
+            span = None
+        if span is None and at >= cut:
+            break
+        longest = 0
+        for index in indexes:
+            longest = index.longest_at(text, at, longest)
+        if longest:
+            span = (at, at + longest) if span is None else (span[0], max(span[1], at + longest))
+    if span is not None and span[1] > cut:
+        cut = span[0]
+    elif span is not None:
+        parts += (text[start : span[0]], REDACTED)
+        start = span[1]
+    parts.append(text[start:cut])
+    return "".join(parts), cut
+
+
+class LearnedSecrets:
+    """Secret spellings a run learns as it goes, such as those of each ``stdin_records=``
+    record's secret-named fields (#557, #565), kept for the run. Added to from any thread.
+
+    Indexed as they are added, so a redaction made before one was learned replaces it
+    from then on, and its work per write does not grow with how many are known: a run of
+    thousands of records, each with its own token, logs a line per record in linear time"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._known: set[str] = set()
+        self.index = _Index()
+
+    def update(self, spellings: Iterable[str]) -> None:
+        with self._lock:
+            for spelling in spellings:
+                if spelling not in self._known:
+                    self.index.add(spelling)
+                    self._known.add(spelling)
+
+    def __len__(self) -> int:
+        return len(self._known)
+
+    def __iter__(self) -> Iterator[str]:
+        with self._lock:
+            return iter(frozenset(self._known))
+
+
+def growing_replacer(fixed: Collection[str], learned: LearnedSecrets) -> Callable[[str], str]:
+    """``replacer`` of ``fixed`` and of ``learned``, which the run adds to as it goes, on
+    another thread too: a spelling learned after this was made is replaced from then on.
+    While ``learned`` is empty, ``replacer``'s alone; then one pass over both indexes,
+    never a rebuild over everything learned so far (#565)"""
+    alone = replacer(fixed)
+    both: Callable[[str], str] | None = None
 
     def redact(text: str) -> str:
-        nonlocal built
-        current = built
-        if len(learned) != current[0]:
-            seen = frozenset(learned)  # one copy, while another thread may add to it
-            current = built = (len(seen), replacer({*fixed, *seen}))
-        return current[1](text)
+        nonlocal both
+        if not learned.index:
+            return alone(text)
+        if both is None:
+            indexes = (_Index(fixed), learned.index)
+            both = _through_escapes(functools.partial(_replace_indexed, indexes=indexes))
+        return both(text)
 
     return redact
 

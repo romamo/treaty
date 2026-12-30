@@ -280,6 +280,7 @@ from ._redact import (
     NAME_CONTEXT,
     OMITTED,
     REDACTED,
+    LearnedSecrets,
     _entered,
     growing_replacer,
     line_fragments,
@@ -4620,10 +4621,10 @@ class _Run:
         """The process's stdout and stdin, when argv named ``mcp serve`` (#239)"""
         self.provided_secrets: list[object] = []
         """The values of a provided tool call's secret properties (#240)"""
-        self.record_secrets: set[str] = set()
-        """Spellings of the secret-named fields of each ``stdin_records=`` record that
-        failed to build, redacted wherever the run's secret values are: ``HANDLER_CRASHED``
-        (#549), stderr logging and tracebacks (#557)"""
+        self.record_secrets = LearnedSecrets()
+        """Spellings of the secret-named fields of each ``stdin_records=`` record read,
+        built or failed, redacted wherever the run's secret values are: ``HANDLER_CRASHED``
+        (#549), stderr logging and tracebacks (#557, #565)"""
         self.provided_call: tuple[str, Mapping[str, object], bool] | None = None
         """The tool name and arguments of a provided MCP tool's call (#240), which its
         audit entry lists in place of the synthetic command's empty arguments"""
@@ -5036,7 +5037,8 @@ class _Run:
             child_log=functools.partial(self._child_line, command, args, mode)
             if command.child_log
             else None,
-            secrets=lambda: self._secret_spellings(command, args) | frozenset(self.record_secrets),
+            secrets=lambda: self._secret_spellings(command, args),
+            learned=self.record_secrets,
         )
         if not supports(command.platform, sys.platform):
             self._warn(
@@ -7410,7 +7412,7 @@ class _Run:
             # Serialized, then redacted: a dataclass in the data of an Exit a record's
             # __post_init__ raised holds the record's secret fields too, and only its
             # leaves change, after arrange_shaped sorted them (#560)
-            data = redacted(data, replacer(self.record_secrets))
+            data = redacted(data, growing_replacer((), self.record_secrets))
         # REQ-F-078: after the tool's own retries, an agent retrying on top would double them
         retried = exc.retried if isinstance(exc, (RetriesExhausted, NetworkFailure)) else None
         network = exc if isinstance(exc, NetworkFailure) else None
@@ -7510,8 +7512,8 @@ class _Run:
 
     def _redactor(self, command: Command, args: object) -> Callable[[str], str]:
         """Replace every spelling of the run's secret values, one an escape splits too, and
-        those of each ``stdin_records=`` record that failed to build, learned as the
-        handler reads them, after this redactor was made too (#557)"""
+        those of each ``stdin_records=`` record, built or failed, learned as the handler
+        reads them, after this redactor was made too (#557, #565)"""
         return growing_replacer(self._secret_spellings(command, args), self.record_secrets)
 
     def _secret_spellings(self, command: Command, args: object) -> set[str]:

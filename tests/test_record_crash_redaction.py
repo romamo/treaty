@@ -14,7 +14,7 @@ import pytest
 from treaty import App, Batch, CliExit, Ctx, Exit, Item, NoArgs
 from treaty._idempotency import IdempotencyKey, claim
 from treaty._records import _spellings
-from treaty._redact import growing_replacer
+from treaty._redact import LearnedSecrets, growing_replacer
 
 SECRET = "tok-9f8e7d6c5b4a"
 
@@ -343,8 +343,8 @@ def test_a_parsed_secret_array_holding_itself_is_walked_once() -> None:
 
 def test_a_redactor_made_before_a_record_fails_redacts_its_secrets_after() -> None:
     # A held handler thread's redactor is made before the handler reads a record (#557)
-    learned: set[str] = set()
+    learned = LearnedSecrets()
     redact = growing_replacer({"pin-1234"}, learned)
     assert redact(f"pin-1234 {SECRET}") == f"[REDACTED] {SECRET}"
-    learned.add(SECRET)
+    learned.update({SECRET})
     assert redact(f"pin-1234 {SECRET}") == "[REDACTED] [REDACTED]"
