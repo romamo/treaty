@@ -57,6 +57,8 @@ class _Collecting(threading.local):
 
 
 _collecting = _Collecting()
+"""A fresh one each time ``_on_collection`` is registered: a collection running as the
+last run left gets no ``stop``, and its thread's mark is dropped with the old one"""
 
 
 def _on_collection(phase: str, info: dict[str, int]) -> None:
@@ -99,9 +101,10 @@ class _Hook:
 
 def _enter() -> _Hook:
     """The hook in place, joined, or a new one put over the current hook"""
-    global _runs
+    global _runs, _collecting
     with _lock:
         if _runs == 0:
+            _collecting = _Collecting()
             gc.callbacks.append(_on_collection)
         _runs += 1
         current = warnings.showwarning

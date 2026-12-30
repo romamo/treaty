@@ -222,6 +222,50 @@ def test_a_coroutine_the_garbage_collector_frees_is_reported_in_no_run() -> None
     assert not [c for c in gc.callbacks if c.__module__.startswith("treaty")]
 
 
+def test_a_collection_the_last_run_left_during_does_not_mute_its_thread() -> None:
+    """#555: the last run's leaving takes the ``gc.callbacks`` entry off while another
+    thread collects, so that collection's ``stop`` never comes; a later run on that
+    thread still reports its own forgotten await"""
+    app = App("aio", version="1.0.0", default_timeout=None)
+    entered, finalizing, left = threading.Event(), threading.Event(), threading.Event()
+    collector: list[threading.Thread] = []
+
+    class Slow:
+        def __init__(self) -> None:
+            self.cycle = self
+
+        def __del__(self) -> None:
+            if threading.current_thread() in collector:
+                finalizing.set()
+                left.wait(10)
+
+    @app.command("hold", description="Hold", danger_level="safe", exit_codes=())
+    def hold(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        entered.set()
+        assert finalizing.wait(10)
+        return {}
+
+    @app.command("forgot", description="Forgot", danger_level="safe", exit_codes=())
+    def forgot(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        deploy()
+        return {}
+
+    envelopes: list[dict[str, Any]] = []
+
+    def collect_then_forget() -> None:
+        assert entered.wait(10)
+        Slow()
+        gc.collect()
+        envelopes.append(app.call("forgot", {}).to_json())
+
+    collector.append(threading.Thread(target=collect_then_forget))
+    collector[0].start()
+    assert app.call("hold", {}).to_json()["ok"] is True
+    left.set()
+    collector[0].join(10)
+    assert unawaited(envelopes[0]) == [["deploy"]]
+
+
 def test_a_run_whose_hook_was_taken_off_does_not_keep_the_next_runs_hook() -> None:
     """#556: a run still in its handler, such as one a timeout abandoned, whose hook a
     ``catch_warnings`` took off as it exited, keeps no later run's hook installed"""
