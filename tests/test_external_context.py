@@ -383,3 +383,32 @@ def test_a_dataclass_whose_instance_hides_its_fields_does_not_crash() -> None:
     assert code == 1 and env["error"]["context"]["v"] == "HidesFields(token=None)"
     assert holds_external({"v": HidesFields(External("x"))})
     assert holds_external({HidesFields(External("x")): 1})
+
+
+@dataclass
+class Listed(list[object]):
+    token: object = None
+
+
+def test_an_external_anywhere_in_a_dataclass_s_text_is_invalid_exit_never_its_repr() -> None:
+    # A dataclass is written as its whole text, past the walk's depth limit, as a key is
+    deep: object = External("secret")
+    for _ in range(70):
+        deep = [deep]
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": Holder(deep)})
+
+    out = io.StringIO()
+    code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
+    assert "External(" not in out.getvalue() and "secret" not in out.getvalue()
+    assert code == 1 and json.loads(out.getvalue())["error"]["code"] == "INVALID_EXIT"
+    # A list that is a dataclass is written by its fields inside another dataclass's text
+    assert holds_external({"v": Holder(Listed(External("x")))})
+    # One dataclass reached by many paths is walked once
+    shared: object = Holder("plain")
+    for _ in range(40):
+        shared = Holder([shared, shared])
+    assert not holds_external({"v": shared})

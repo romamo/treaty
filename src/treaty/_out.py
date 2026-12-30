@@ -141,12 +141,12 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
     elif isinstance(value, (list, tuple, set, frozenset)):
         items = value
     elif dataclasses.is_dataclass(value) and not isinstance(value, type):
-        # Written as str(...), which embeds a field's External repr (#616); a dataclass
-        # class is not walked. Its fields are listed from the class, never the instance
-        items = (_field(value, f.name) for f in dataclasses.fields(type(value)))
+        # Written as str(...), its whole text past any depth limit, as a key is (#616); a
+        # dataclass class is not walked
+        return _key_holds_external(value)
     else:
         return False
-    # A container or dataclass met again inside itself is not walked again (#595)
+    # A container met again inside itself is not walked again (#595)
     inner = _entered(value, path)
     if inner is None:
         return False
@@ -156,28 +156,33 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
 
 
 def _key_holds_external(key: object) -> bool:
-    """A mapping key holds a ``treaty.External`` at any depth: a JSON walk writes it as
-    ``str(key)``, its whole text, past any depth limit. Walked with a stack, not by
-    recursion, and each container once, so a deep or odd key ends the walk"""
+    """A mapping key or a dataclass holds a ``treaty.External`` at any depth: a JSON walk
+    writes it as ``str(...)``, its whole text, past any depth limit. Walked with a stack,
+    not by recursion, and each container once, so a deep or odd key ends the walk"""
     stack = [key]
-    seen: set[int] = set()
+    # Each walked item is kept, so no id is reused: a field's read may make a fresh one
+    seen: dict[int, object] = {}
     while stack:
         item = stack.pop()
         if isinstance(item, External):
             return True
         if id(item) in seen:
             continue
+        walked = False
         if isinstance(item, Mapping):
             stack.extend(item.keys())
             stack.extend(item.values())
+            walked = True
         elif isinstance(item, (list, tuple, set, frozenset)):
             stack.extend(item)
-        elif dataclasses.is_dataclass(item) and not isinstance(item, type):
-            # A dataclass key is written as str(...), each field's repr in it (#616)
+            walked = True
+        if dataclasses.is_dataclass(item) and not isinstance(item, type):
+            # A dataclass's text holds each field's repr (#616), a dict or list one's too.
+            # Its fields are listed from the class, never the instance
             stack.extend(_field(item, f.name) for f in dataclasses.fields(type(item)))
-        else:
-            continue
-        seen.add(id(item))  # the key keeps each container alive, so no id is reused
+            walked = True
+        if walked:
+            seen[id(item)] = item
     return False
 
 
