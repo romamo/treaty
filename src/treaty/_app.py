@@ -5634,10 +5634,13 @@ class _Run:
         misplaced = self._misplaced_external("a ParseError", contexts, kw, phase="validation")
         if misplaced is not None:
             return misplaced
-        if not isinstance(exc.message, str):
-            return self._untext_parse_error("message", exc.message, **kw)
-        if exc.suggestion is not None and not isinstance(exc.suggestion, str):
-            return self._untext_parse_error("suggestion", exc.suggestion, **kw)
+        # One rule for the error and each one collected with it, as its errors carry them
+        # (#622)
+        for each in (exc, *exc.errors):
+            if not isinstance(each.message, str):
+                return self._untext_parse_error("message", each.message, **kw)
+            if each.suggestion is not None and not isinstance(each.suggestion, str):
+                return self._untext_parse_error("suggestion", each.suggestion, **kw)
         rebase_suggestions(exc, self.cwd)
         entry = self.app.exits.framework(FrameworkCode.ARG_ERROR)
         message, context, suggestion = exc.message, exc.context, exc.suggestion
