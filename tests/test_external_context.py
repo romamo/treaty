@@ -270,6 +270,66 @@ def test_external_deep_in_a_context_key_is_invalid_exit_never_its_repr() -> None
     assert code == 1 and json.loads(out.getvalue())["error"]["code"] == "INVALID_EXIT"
 
 
+PHASE1_CONTEXTS: dict[str, dict] = {
+    "value": {"v": External("secret")},
+    "list": {"v": [External("secret")]},
+    "key": {External("secret"): 1},
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Checked:
+    how: str = Flag(default="value", description="How to fail")
+
+    def __post_init__(self) -> None:
+        if self.how == "combined":
+            first = ParseError("first", context={"v": External("secret")})
+            raise ParseError.combine([first, ParseError("second")])
+        raise ParseError("bad value", context=PHASE1_CONTEXTS[self.how])
+
+
+class Code(str):
+    pass
+
+
+def parse_code(text: str) -> Code:
+    raise ParseError("bad code", context={"v": [External("secret")]})
+
+
+@dataclass(frozen=True, slots=True)
+class Coded:
+    code: Code = Flag(description="A code")
+
+
+def test_external_in_a_phase_1_parse_error_is_invalid_exit_never_its_repr() -> None:
+    # #640: an args __post_init__ or a scalar's parse= raising ParseError with External in
+    # its context exited 2 ARG_ERROR, its context showing "External(value='secret')"
+    app = App("runner", version="1.0.0")
+    app.scalar(Code, parse=parse_code)
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: Checked, ctx: Ctx) -> dict[str, str]:
+        return {}
+
+    @app.command("coded", description="Coded", danger_level="safe", exit_codes=())
+    def coded(args: Coded, ctx: Ctx) -> dict[str, str]:
+        return {}
+
+    runs = [["go", "--how", how] for how in [*PHASE1_CONTEXTS, "combined"]]
+    runs.append(["coded", "--code", "x"])
+    for argv in runs:
+        for mode in ("json", "plain"):
+            out, err = io.StringIO(), io.StringIO()
+            code = app.run([*argv, "--format", mode], stdout=out, stderr=err, env={})
+            written = out.getvalue() + err.getvalue()
+            assert "External(" not in written and "secret" not in written, (argv, mode)
+            assert code == 1, (argv, mode)
+            if mode == "json":
+                env = json.loads(out.getvalue())
+                assert env["error"]["code"] == "INVALID_EXIT", argv
+                assert "treaty.External" in env["error"]["message"]
+
+
 @dataclass(frozen=True)
 class Holder:
     token: object
