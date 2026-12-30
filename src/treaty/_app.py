@@ -5037,7 +5037,8 @@ class _Run:
             child_log=functools.partial(self._child_line, command, args, mode)
             if command.child_log
             else None,
-            secrets=lambda: self._secret_spellings(command, args) | frozenset(self.record_secrets),
+            secrets=lambda: self._secret_spellings(command, args),
+            learned=self.record_secrets,
         )
         if not supports(command.platform, sys.platform):
             self._warn(
