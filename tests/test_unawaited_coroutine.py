@@ -266,6 +266,22 @@ def test_a_collection_the_last_run_left_during_does_not_mute_its_thread() -> Non
     assert unawaited(envelopes[0]) == [["deploy"]]
 
 
+def test_a_handler_that_takes_the_gc_entry_off_still_gets_the_hook_put_back() -> None:
+    """#555: a handler that takes treaty's ``gc.callbacks`` entry off neither crashes
+    nor keeps the ``showwarning`` hook installed"""
+    app = App("aio", version="1.0.0")
+
+    @app.command("drop", description="Drop", danger_level="safe", exit_codes=())
+    def drop(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        for callback in [c for c in gc.callbacks if c.__module__.startswith("treaty")]:
+            gc.callbacks.remove(callback)
+        return {}
+
+    before = warnings.showwarning
+    assert app.call("drop", {}).to_json()["ok"] is True
+    assert warnings.showwarning is before
+
+
 def test_a_run_whose_hook_was_taken_off_does_not_keep_the_next_runs_hook() -> None:
     """#556: a run still in its handler, such as one a timeout abandoned, whose hook a
     ``catch_warnings`` took off as it exited, keeps no later run's hook installed"""

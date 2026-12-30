@@ -118,11 +118,12 @@ def _enter() -> _Hook:
 
 
 def _leave(hook: _Hook) -> None:
-    """Leave ``hook``; the last of its runs takes it off, unless it is no longer in place"""
+    """Leave ``hook``; the last of its runs takes it off, unless it is no longer in place,
+    and the last run takes ``_on_collection`` off, unless something else already did"""
     global _runs
     with _lock:
         _runs -= 1
-        if _runs == 0:
+        if _runs == 0 and _on_collection in gc.callbacks:
             gc.callbacks.remove(_on_collection)
         hook.runs -= 1
         if hook.runs == 0 and warnings.showwarning is hook:
