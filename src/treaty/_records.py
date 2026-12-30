@@ -46,7 +46,7 @@ from ._flags import apply_scalar, inferred_secret
 from ._lines import Lines
 from ._parse import check_json_base
 from ._protect import SOURCE_KEY, TRUSTED_KEY, protect
-from ._redact import MIN_REDACTED, line_fragments, replacer, scrub, scrub_fields
+from ._redact import MIN_REDACTED, line_fragments, redacted, replacer, scrub, scrub_fields
 from ._scalars import ScalarRegistry
 from ._schema import JsonSchema, schema_for
 from ._types import Classified, FlagType, classify, type_hints
@@ -183,7 +183,9 @@ class RecordSpec:
         if isinstance(exc.conflict_id, str):
             exc.conflict_id = redact(exc.conflict_id)
         exc.context = scrub_fields(exc.context, redact)
-        exc.data = _redacted_data(exc.data, redact)
+        # As redacted makes any JSON value: a namedtuple stays one, another tuple subclass
+        # with a secret becomes a list, and a dataclass is left as it is (#568)
+        exc.data = redacted(exc.data, redact)
 
     def _build(
         self, value: dict[str, object], values: dict[str, object], line: int, crashed: set[str]
@@ -222,34 +224,6 @@ class RecordSpec:
             # sys.exit() there too, which is no Exception (#557)
             crashed.update(self._secret_spellings(value, values))
             raise
-
-
-def _redacted_data(value: object, redact: Callable[[str], str]) -> object:
-    """An Exit's ``data`` with ``redact`` applied to every string in it, mapping keys
-    included, through nested mappings, lists and tuples. A string changes to a string, and
-    a number that spells a secret to ``[REDACTED]``, as in a context; any other number, and
-    a dataclass or any other value, is left as it is (a dataclass rebuilt would run its
-    ``__post_init__`` again)"""
-    if isinstance(value, str):
-        return redact(value)
-    if isinstance(value, dict):
-        shown: dict[object, object] = {}
-        for key, item in value.items():
-            new = redact(key) if isinstance(key, str) else key
-            if new in shown:  # two keys that redact alike both stay, as in a context
-                n = 2
-                while f"{new}#{n}" in shown:
-                    n += 1
-                new = f"{new}#{n}"
-            shown[new] = _redacted_data(item, redact)
-        return shown
-    if type(value) is list:
-        return [_redacted_data(item, redact) for item in value]
-    if type(value) is tuple:
-        return tuple(_redacted_data(item, redact) for item in value)
-    if isinstance(value, (int, float)):
-        return scrub("", value, redact)  # [REDACTED] for a numeric secret, as in a context
-    return value
 
 
 def _has_default(cls: type, name: str) -> bool:
