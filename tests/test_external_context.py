@@ -412,3 +412,30 @@ def test_an_external_anywhere_in_a_dataclass_s_text_is_invalid_exit_never_its_re
     for _ in range(40):
         shared = Holder([shared, shared])
     assert not holds_external({"v": shared})
+
+
+class Sealed(type):
+    def __getattribute__(cls, name: str) -> object:
+        if name == "__dataclass_fields__" and type.__getattribute__(cls, "__dict__").get("sealed"):
+            raise ValueError("sealed")
+        return super().__getattribute__(name)
+
+
+def test_a_dataclass_whose_class_hides_its_fields_does_not_crash() -> None:
+    # A metaclass's __getattribute__ is user code; one that raises crashed run()
+    @dataclass(frozen=True)
+    class Hidden(metaclass=Sealed):
+        token: object = None
+
+    Hidden.sealed = True  # type: ignore[attr-defined]
+    hidden = Hidden()
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": hidden, hidden: 1})
+
+    out = io.StringIO()
+    code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
+    env = json.loads(out.getvalue())
+    assert code == 1 and env["error"]["context"]["v"].endswith(".Hidden(token=None)")

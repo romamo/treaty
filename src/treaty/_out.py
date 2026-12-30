@@ -140,7 +140,7 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
         items = value.values()
     elif isinstance(value, (list, tuple, set, frozenset)):
         items = value
-    elif dataclasses.is_dataclass(value) and not isinstance(value, type):
+    elif _field_names(value):
         # Written as str(...), its whole text past any depth limit, as a key is (#616); a
         # dataclass class is not walked
         return _key_holds_external(value)
@@ -176,14 +176,28 @@ def _key_holds_external(key: object) -> bool:
         elif isinstance(item, (list, tuple, set, frozenset)):
             stack.extend(item)
             walked = True
-        if dataclasses.is_dataclass(item) and not isinstance(item, type):
-            # A dataclass's text holds each field's repr (#616), a dict or list one's too.
-            # Its fields are listed from the class, never the instance
-            stack.extend(_field(item, f.name) for f in dataclasses.fields(type(item)))
+        if names := _field_names(item):
+            # A dataclass's text holds each field's repr (#616), a dict or list one's too
+            stack.extend(_field(item, name) for name in names)
             walked = True
         if walked:
             seen[id(item)] = item
     return False
+
+
+def _field_names(value: object) -> tuple[str, ...]:
+    """A dataclass instance's field names, listed from its class, never the instance; none
+    for a dataclass class or any other value, nor when the class's metaclass raises on the
+    lookup"""
+    if isinstance(value, type):
+        return ()
+    cls = type(value)
+    try:
+        if not dataclasses.is_dataclass(cls):
+            return ()
+        return tuple(f.name for f in dataclasses.fields(cls))
+    except Exception:  # noqa: BLE001 - a metaclass's __getattribute__ is user code
+        return ()
 
 
 def _field(value: object, name: str) -> object:
