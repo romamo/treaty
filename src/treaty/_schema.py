@@ -33,7 +33,7 @@ from ._envelope import CUT, UNPRINTABLE, NodeBudget, class_reads
 from ._errors import RegistrationError, SchemaError
 from ._flags import FLAG_META
 from ._out import Binary, External, out_spec, union_of
-from ._redact import secret_field
+from ._redact import REDACTED, secret_field, secret_name
 from ._refs import DEFS_KEY, DEFS_PREFIX, defs_of, free_name, rename_refs, with_defs
 from ._scalars import DATE_TEXT, DATETIME_TEXT, DECIMAL_TEXT, ScalarRegistry
 from ._types import (
@@ -451,6 +451,19 @@ def to_jsonable(
     return _Jsonable(scalars, base, budget, context=context).value(value, 0)
 
 
+def audit_jsonable(key: str, value: object, scalars: ScalarRegistry, *, base: Path) -> object:
+    """``to_jsonable`` for an audit entry's argument named ``key``, on its way to ``scrub``,
+    budgeted as ``scrub`` is (#613): containers shared many times over are not expanded
+    without end. It counts by ``scrub``'s rule: a value under a secret-named key, the
+    argument's own name or a key or field name inside it, is ``[REDACTED]``, neither
+    converted nor counted, as ``scrub`` masks it unwalked; every other item counts one.
+    So it counts no more than ``scrub`` does on the result, and a value ``scrub`` writes
+    in full is converted in full"""
+    if secret_name(key):
+        return REDACTED
+    return _Jsonable(scalars, base, NodeBudget(), context=False, masked=True).value(value, 0)
+
+
 _PLAIN_KEY = re.compile(r"[^.\[\]\"\s]+")
 
 
@@ -474,13 +487,22 @@ def value_path(at: Sequence[str | int]) -> str | None:
 
 class _Jsonable:
     def __init__(
-        self, scalars: ScalarRegistry, base: Path, budget: NodeBudget | None, *, context: bool
+        self,
+        scalars: ScalarRegistry,
+        base: Path,
+        budget: NodeBudget | None,
+        *,
+        context: bool,
+        masked: bool = False,
     ) -> None:
         self.scalars = scalars
         self.base = base
         self.budget = budget
         self.context = context
         """Converting an error's context, where an unreadable value has a placeholder"""
+        self.masked = masked
+        """Whether a value under a secret-named key is ``[REDACTED]``, unconverted and
+        uncounted, as ``scrub`` writes it (#613)"""
         self.open: set[int] = set()
         """The containers being converted, by id, from the root down to the current one"""
 
@@ -549,8 +571,9 @@ class _Jsonable:
         # A try costs nothing until a SchemaError passes it; it gains its key on the way out,
         # so no path is built for a value that converts. An item past the budget is CUT,
         # checked here rather than in a helper: a frame per level more would reach the
-        # recursion limit before MAX_OUTPUT_DEPTH
-        budget = self.budget
+        # recursion limit before MAX_OUTPUT_DEPTH. A masked key's value is REDACTED before
+        # the budget is spent, as scrub masks it before it counts
+        budget, masked = self.budget, self.masked
         if isinstance(value, (list, tuple)):
             items: list[object] = []
             for i, v in enumerate(value):
@@ -566,6 +589,9 @@ class _Jsonable:
                 # In a context, a key whose __class__ read raises is no str either (#651)
                 if (self.context and not class_reads(k)) or not isinstance(k, str):
                     raise SchemaError(f"dict keys must be str, got {type(k).__name__}")
+                if masked and secret_name(k):
+                    out[k] = REDACTED
+                    continue
                 try:
                     out[k] = CUT if budget and budget.spent() else self.value(v, depth)
                 except SchemaError as exc:
@@ -575,6 +601,9 @@ class _Jsonable:
         assert dataclasses.is_dataclass(value) and not isinstance(value, type)
         fields: dict[str, object] = {}
         for f in dataclasses.fields(value):
+            if masked and secret_name(f.name):
+                fields[f.name] = REDACTED
+                continue
             try:
                 item = getattr(value, f.name)
                 fields[f.name] = CUT if budget and budget.spent() else self.value(item, depth)

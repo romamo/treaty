@@ -298,7 +298,7 @@ from ._resources import Resolver, refuse_async
 from ._retry import Retrier, RetriesExhausted, Retry
 from ._rules import DefaultWhenAbsent, Excludes, RequiredWhen, RequiresAny, RequiresOne
 from ._scalars import ScalarRegistry, ScalarSpec, default_serializer
-from ._schema import to_jsonable, value_path
+from ._schema import audit_jsonable, to_jsonable, value_path
 from ._select import (
     APPROX,
     STREAMING_NOT_SUPPORTED,
@@ -4922,8 +4922,10 @@ class _Run:
                 if f.secret or not f.spec.audit:
                     parameters[f.name] = REDACTED if f.secret else OMITTED
                     continue
+                # Budgeted as scrub is, so an argument of shared containers is not
+                # expanded without end before scrub can cut it (#613)
                 convert = functools.partial(
-                    to_jsonable, getattr(args, f.name), self.app.scalars, base=self.cwd
+                    audit_jsonable, f.name, getattr(args, f.name), self.app.scalars, base=self.cwd
                 )
                 try:
                     # A registered scalar's serialize= is user code (#668)
