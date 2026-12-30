@@ -121,9 +121,12 @@ def _redacted(value: object, redact: Callable[[str], str], path: frozenset[int])
     if isinstance(value, list):
         return [_redacted(v, redact, inner) for v in value]
     if isinstance(value, (set, frozenset)):
-        old = list(value)
-        return _set(value, old, [_redacted(v, redact, inner) for v in old])
-    return _tuple(value, [_redacted(v, redact, inner) for v in value])
+        items = list(value)
+        return _set(value, items, [_redacted(v, redact, inner) for v in items])
+    old = _items(value)
+    if old is None:
+        return REDACTED
+    return _tuple(value, old, [_redacted(v, redact, inner) for v in old])
 
 
 _CONTAINERS = (dict, list, tuple, set, frozenset)
@@ -138,16 +141,29 @@ def _set(value: set[object] | frozenset[object], old: list[object], items: list[
     return sorted(items, key=str)
 
 
-def _tuple(value: tuple[object, ...], items: list[object]) -> object:
-    """A tuple with its items redacted. A plain tuple stays one (#562). A subclass with
-    nothing to hide is left as it is, so a scalar's ``serialize=`` still gets it; else a
+def _items(value: tuple[object, ...]) -> list[object] | None:
+    """A tuple's items, read once. None for a subclass whose own ``__iter__`` raises: its
+    items can't be told, so the whole value is written as ``[REDACTED]``, never its text,
+    and the error being reported is still written (#578)"""
+    if type(value) is tuple:
+        return list(value)
+    try:
+        return list(value)
+    except Exception:  # noqa: BLE001 - a tuple subclass's __iter__ is user code
+        return None
+
+
+def _tuple(value: tuple[object, ...], old: list[object], items: list[object]) -> object:
+    """A tuple whose items ``old`` were redacted as ``items``. A plain tuple stays one
+    (#562). A subclass with nothing to hide is left as it is, so a scalar's
+    ``serialize=`` still gets it; else a
     namedtuple is rebuilt with ``_make``, and any other subclass, whose constructor may
     take other arguments, becomes a list (#568), as does a namedtuple whose ``_make`` of
     its own refuses the redacted items, or whose metaclass refuses the lookup of
     ``_make`` or ``_fields``: the error being reported is still written"""
     if type(value) is tuple:
         return tuple(items)
-    if _kept(items, list(value)):
+    if _kept(items, old):
         return value
     cls = type(value)
     try:
@@ -258,14 +274,18 @@ def _scrub(key: str, value: object, redact: Callable[[str], str], path: frozense
     if isinstance(value, list):
         return [_scrub("", v, redact, inner) for v in value]
     if isinstance(value, (set, frozenset)):
-        old = list(value)
-        return _set(value, old, [_scrub("", v, redact, inner) for v in old])
+        items = list(value)
+        return _set(value, items, [_scrub("", v, redact, inner) for v in items])
     # its shape stays, as redacted's does (#562, #568); a namedtuple's items are read under
     # their field names, as a mapping's values are under their keys (#574)
+    old = _items(value)
+    if old is None:
+        return REDACTED
     names = _field_names(value)
     return _tuple(
         value,
-        [_scrub(names[i] if i < len(names) else "", v, redact, inner) for i, v in enumerate(value)],
+        old,
+        [_scrub(names[i] if i < len(names) else "", v, redact, inner) for i, v in enumerate(old)],
     )
 
 
