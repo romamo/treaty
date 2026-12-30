@@ -639,3 +639,20 @@ def test_an_external_in_a_value_written_by_its_text_is_invalid_exit_never_its_re
     assert holds_external({Holder(Kind.TOKEN): 1})
     # Such values with no External in them are written as before
     assert not holds_external({"v": Kind.PLAIN, "d": deque(["x"]), "n": SimpleNamespace(a=1)})
+
+
+class Wrapped:
+    def __init__(self, inner: object) -> None:
+        self.inner = inner
+
+    def __repr__(self) -> str:
+        return f"W({self.inner!r})"
+
+
+def test_a_text_past_the_recursion_limit_where_it_is_checked_holds_an_external() -> None:
+    # The check renders it from more frames down than json_safe writes it, so a text that
+    # runs out of frames here may print External(value=...) there
+    value: object = External("secret")
+    for _ in range(sys.getrecursionlimit()):
+        value = Wrapped(value)
+    assert holds_external({"v": value})
