@@ -5596,6 +5596,11 @@ class _Run:
         # An args __post_init__, a scalar's parse= or an exec_fallback may pass anything
         # as the message or suggestion; the redactor and sentence() take text only (#617,
         # #620)
+        # Each collected error's context counts, as the envelope's errors carry it (#640)
+        contexts = [exc.context, *(e.context for e in exc.errors)]
+        misplaced = self._misplaced_external("a ParseError", contexts, kw, phase="validation")
+        if misplaced is not None:
+            return misplaced
         if not isinstance(exc.message, str):
             return self._untext_parse_error("message", exc.message, **kw)
         if exc.suggestion is not None and not isinstance(exc.suggestion, str):
@@ -5731,12 +5736,18 @@ class _Run:
         )
 
     def _misplaced_external(
-        self, raised: str, context: Mapping[str, object], kw: Mapping[str, Any]
+        self,
+        raised: str,
+        context: Mapping[str, object] | Sequence[Mapping[str, object]],
+        kw: Mapping[str, Any],
+        *,
+        phase: str = "execution",
     ) -> Envelope | None:
         """INVALID_EXIT for ``treaty.External`` in a context nothing masks or tags, such as
         a failed child's context re-raised as a ``ParseError``: its text would reach the
         agent as ``External(value=...)``. Only a CliExit's top-level context value is
-        marked (REQ-F-035)"""
+        marked (REQ-F-035). ``context`` may be several, a multi-error ParseError's; a
+        phase 1 refusal keeps the phase ``validation``, since no handler ran"""
         if not holds_external(context):
             return None
         command = self.current
@@ -5750,7 +5761,7 @@ class _Run:
                 "marks a top-level value of a CliExit's error.context only",
                 retryable=False,
                 context={} if command is None else {"command": command.path.value},
-                phase="execution",
+                phase=phase,
             ),
             **kw,
         )
