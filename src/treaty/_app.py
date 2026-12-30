@@ -109,6 +109,7 @@ from ._deprecation import Deprecated
 from ._effect import affects_summary, effect_problem, is_preview
 from ._env import KNOWN, SESSION, STATE_DIR, app_var
 from ._envelope import (
+    _MAX_DEPTH,
     ENVELOPE_SCHEMA_VERSION,
     RETRY_SUGGESTION,
     Envelope,
@@ -274,6 +275,7 @@ from ._redact import (
     NAME_CONTEXT,
     OMITTED,
     REDACTED,
+    _entered,
     growing_replacer,
     line_fragments,
     mask_credentials,
@@ -4137,14 +4139,38 @@ def _context_text(value: object) -> str:
         return value
     if isinstance(value, (list, tuple)):
         return ", ".join(
-            json.dumps(v, ensure_ascii=False, default=str)
+            json.dumps(_text_keys(v, 0, frozenset()), ensure_ascii=False, default=str)
             if isinstance(v, (list, tuple, dict))
             else _context_text(v)
             for v in value
         )
     if isinstance(value, (bool, dict)) or value is None:
-        return json.dumps(value, ensure_ascii=False, default=str)
+        return json.dumps(_text_keys(value, 0, frozenset()), ensure_ascii=False, default=str)
     return str(value)
+
+
+# The mapping keys json.dumps spells itself; it refuses any other, such as a tuple (#591)
+_JSON_KEYS = (str, int, float, bool, type(None))
+
+
+def _text_keys(value: object, depth: int, path: frozenset[int]) -> object:
+    """``value`` with each mapping key json.dumps refuses as its text, as json_safe spells
+    it (``str(k)``), at any depth json.dumps walks (#591). A key it spells itself keeps
+    that spelling, so a line that printed before prints the same. Deeper than json_safe
+    goes, or where a container comes back inside itself, the value is left as it is"""
+    if depth > _MAX_DEPTH:
+        return value
+    if not isinstance(value, (dict, list, tuple)):
+        return value
+    inner = _entered(value, path)
+    if inner is None:
+        return value
+    if isinstance(value, dict):
+        return {
+            (k if isinstance(k, _JSON_KEYS) else str(k)): _text_keys(v, depth + 1, inner)
+            for k, v in value.items()
+        }
+    return [_text_keys(v, depth + 1, inner) for v in value]
 
 
 def _ready(envelope: Envelope) -> Callable[[], Envelope]:
