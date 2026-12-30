@@ -12,9 +12,11 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
+import reprlib
 import sys
 import typing
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import MISSING, dataclass, field
 from enum import Enum, Flag
 from typing import Any
@@ -122,12 +124,26 @@ class External:
 
     value: object
 
+    @reprlib.recursive_repr()
+    def __repr__(self) -> str:
+        # The text a dataclass's repr makes; a check rendering a value learns it was made
+        shown = _rendered.get()
+        if shown is not None:
+            shown.append(self)
+        return f"{type(self).__qualname__}(value={self.value!r})"
+
+
+_rendered: ContextVar[list[External] | None] = ContextVar("treaty_external_rendered", default=None)
+"""The Externals whose text was made while ``holds_external`` renders a value; runs may be
+concurrent, so a context variable, not a global"""
+
 
 def holds_external(value: object) -> bool:
     """``value`` is, or holds at any depth a JSON walk reaches, a ``treaty.External``:
     where nothing masks and tags it, its text would reach the agent as ``External(...)``.
     A container met again inside itself is not walked again (#595). A mapping's keys
-    count too: a JSON walk writes each key as its text (#611)"""
+    count too: a JSON walk writes each key as its text (#611). An Enum member counts by
+    its value and any other object by its text, as ``json_safe`` writes them (#644, #645)"""
     return _holds_external(value, 0, frozenset())
 
 
@@ -138,16 +154,22 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
             return True
         if depth > 64:
             return False
+        if value is None or isinstance(value, bool) or type(value) in (str, int, float):
+            return False
+        if isinstance(value, Enum) and _holds_external(value.value, depth + 1, path):
+            # json_safe writes a member's value (#644)
+            return True
+        if isinstance(value, (str, int, float, Enum)):
+            # A stderr line writes an Enum member, or a str or number of a subclass, by its
+            # text, which its own __str__ may make (#644)
+            return _text_holds_external(value)
         if isinstance(value, Mapping):
             items = value.values()
         elif isinstance(value, (list, tuple, set, frozenset)):
             items = value
-        elif _field_names(value):
-            # Written as str(...), its whole text past any depth limit, as a key is (#616); a
-            # dataclass class is not walked
-            return _key_holds_external(value)
         else:
-            return False
+            # Written as str(...), its whole text past any depth limit, as a key is (#616)
+            return _text_holds_external(value)
     except Exception:  # noqa: BLE001 - isinstance reads a value's __class__, which is user code
         # Nothing proves it holds no External, so it counts as holding one (#642)
         return True
@@ -155,7 +177,12 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
     inner = _entered(value, path)
     if inner is None:
         return False
-    if isinstance(value, Mapping) and any(_key_holds_external(k) for k in value):
+    if isinstance(value, Mapping) and any(_text_holds_external(k) for k in value):
+        return True
+    written = isinstance(value, (set, frozenset)) or not isinstance(value, (dict, list, tuple))
+    if written and _text_holds_external(value):
+        # A stderr line writes a set, or a mapping that is no dict, as str(...), each item
+        # by its repr, not its text
         return True
     return any(_holds_external(v, depth + 1, inner) for v in items)
 
@@ -163,39 +190,56 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
 _MAX_WALKED = 10_000
 """The dataclasses and containers one walk of a key or a dataclass reads before it stops"""
 
+_READ_REPRS = frozenset(
+    tp.__repr__
+    for tp in (object, dict, list, tuple, set, frozenset, str, bytes, int, float, bool, complex)
+)
+"""The reprs whose text the walk reads by the value's items, or which show none"""
 
-def _key_holds_external(key: object) -> bool:
-    """A mapping key or a dataclass holds a ``treaty.External`` at any depth: a JSON walk
-    writes it as ``str(...)``, its whole text, past any depth limit. Walked with a stack,
-    not by recursion, and each container once, so a deep or odd key ends the walk. A
-    dataclass's text is made by Python code, one frame or more per dataclass on the way
-    down, so none past the recursion limit is in it: a field read that makes a fresh
-    dataclass each time ends the walk there. Two such fields double the walk per level,
-    so past ``_MAX_WALKED`` dataclasses and containers nothing proves it holds no External,
-    and it counts as holding one"""
+_DATACLASS_REPR = "__create_fn__.<locals>.__repr__"
+"""The name of the function a dataclass's own ``__repr__`` wraps, which writes its fields"""
+
+
+def _text_holds_external(key: object) -> bool:
+    """A mapping key or another object written by its text holds a ``treaty.External`` at
+    any depth: a JSON walk writes it as ``str(...)``, its whole text, past any depth limit.
+    Walked with a stack, not by recursion, and each container once, so a deep or odd key
+    ends the walk. A dataclass's text is made by Python code, one frame or more per
+    dataclass on the way down, so none past the recursion limit is in it: a field read
+    that makes a fresh dataclass each time ends the walk there. Two such fields double the
+    walk per level, so past ``_MAX_WALKED`` dataclasses and containers nothing proves it
+    holds no External, and it counts as holding one. A value whose text the walk can't
+    read by its items, an Enum member, a deque, or a dataclass's own ``__str__``, is
+    rendered as it is written instead, and holds one when an External's text was made
+    (#644, #645)"""
     limit = sys.getrecursionlimit()
     left = _MAX_WALKED
-    stack: list[tuple[object, int]] = [(key, 0)]
+    # The key itself is written by str(...), each value inside its text by repr(...)
+    stack: list[tuple[object, int, bool]] = [(key, 0, True)]
     # Each walked item is kept, so no id is reused: a field's read may make a fresh one
     seen: dict[int, object] = {}
     while stack:
-        item, nested = stack.pop()
+        item, nested, written = stack.pop()
         if id(item) in seen:
             continue
         walked = False
         try:
             if isinstance(item, External):
                 return True
+            if not _text_read(item, written):
+                if _renders_external(item, written):
+                    return True
+                continue
             if isinstance(item, Mapping):
-                stack.extend((k, nested) for k in item.keys())
-                stack.extend((v, nested) for v in item.values())
+                stack.extend((k, nested, False) for k in item.keys())
+                stack.extend((v, nested, False) for v in item.values())
                 walked = True
             elif isinstance(item, (list, tuple, set, frozenset)):
-                stack.extend((v, nested) for v in item)
+                stack.extend((v, nested, False) for v in item)
                 walked = True
             if nested < limit and (names := _field_names(item)):
                 # A dataclass's text holds each field's repr (#616), a dict or list one's too
-                stack.extend((_field(item, name), nested + 1) for name in names)
+                stack.extend((_field(item, name), nested + 1, False) for name in names)
                 walked = True
         except Exception:  # noqa: BLE001 - a reached object's __class__ or __iter__ is user code
             # Its text may not read what raised: a list's repr reads its items past __iter__.
@@ -209,6 +253,42 @@ def _key_holds_external(key: object) -> bool:
                 return True
             seen[id(item)] = item
     return False
+
+
+def _text_read(value: object, written: bool) -> bool:
+    """The walk reads ``value``'s text by its items: its repr is a builtin one or a
+    dataclass's own, and where it is ``written`` by ``str(...)``, its str is that repr"""
+    cls = type(value)
+    if written and cls.__str__ is not object.__str__:
+        return False
+    shown = cls.__repr__
+    if shown in _READ_REPRS:
+        return True
+    return getattr(getattr(shown, "__wrapped__", None), "__qualname__", None) == _DATACLASS_REPR
+
+
+def _renders_external(value: object, written: bool) -> bool:
+    """Making ``value``'s text, ``str(...)`` where it is ``written``, else ``repr(...)``,
+    makes an External's text. One whose text can't be made is written as
+    ``[UNPRINTABLE]``, so it holds none; but one past the recursion limit here may be made
+    where it is written, from fewer frames down, so it counts as holding one. A stderr line
+    writes a top-level ``str`` through an f-string, which calls its ``__format__``; so is
+    the text, when ``str(...)`` returns a ``str`` subclass"""
+    shown: list[External] = []
+    token = _rendered.set(shown)
+    try:
+        text = str(value) if written else repr(value)
+        if written and isinstance(value, str):
+            _ = format(value, "")
+        if written and type(text) is not str:
+            _ = format(text, "")
+    except RecursionError:
+        return True
+    except Exception:  # noqa: BLE001 - an object's __str__ or __repr__ is user code
+        return False
+    finally:
+        _rendered.reset(token)
+    return bool(shown)
 
 
 def _field_names(value: object) -> tuple[str, ...]:

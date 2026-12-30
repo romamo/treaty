@@ -7,8 +7,11 @@ import io
 import json
 import random
 import sys
+from collections import UserDict, deque
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from enum import Enum, StrEnum
+from types import MappingProxyType, SimpleNamespace
 
 from conftest import spec_validator
 
@@ -566,3 +569,272 @@ def test_a_field_whose_value_raises_when_walked_is_invalid_exit_not_a_crash() ->
     assert holds_external({"v": Holder(Unlisted())})
     assert holds_external({"v": Holder(Classless())})
     assert holds_external({Holder(Classless()): 1})
+
+
+class Kind(Enum):
+    TOKEN = External("secret")
+    PLAIN = "plain"
+
+
+class Shown(Enum):
+    TOKEN = 1
+
+    def __str__(self) -> str:
+        return repr(External("secret"))
+
+
+@dataclass
+class Printed:
+    name: str
+
+    def __post_init__(self) -> None:
+        self._token = External("secret")
+
+    def __str__(self) -> str:
+        return f"Printed({self._token!r})"
+
+
+def written_by_text() -> dict[str, object]:
+    """Values json_safe writes by their text or an Enum member's value, each holding an
+    External the walk of known containers missed (#644, #645)"""
+    return {
+        "enum": Kind.TOKEN,
+        "deque": deque([External("secret")]),
+        "namespace": SimpleNamespace(token=External("secret")),
+        "printed": Printed("x"),
+        # Its value holds none, but a stderr line writes its own __str__
+        "shown": Shown.TOKEN,
+    }
+
+
+def test_an_external_in_a_value_written_by_its_text_is_invalid_exit_never_its_repr() -> None:
+    # An Enum member's value, a deque, a SimpleNamespace, and a dataclass's own __str__ are
+    # written by their text, which printed External(value='secret') unmasked (#644, #645)
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: How, ctx: Ctx) -> dict[str, str]:
+        how, _, case = args.how.partition(":")
+        context = {"v": written_by_text()[case]}
+        if how == "arg":
+            raise Exit.ARG_ERROR("bad", context=context)
+        if how == "input":
+            raise InputRequired("NEEDS_ANSWER", "need", suggestion="pass --yes", context=context)
+        raise ParseError("bad", context=context)
+
+    runs = [f"parse:{case}" for case in written_by_text()]
+    runs += ["arg:enum", "input:deque", "arg:printed", "input:namespace", "arg:shown"]
+    for how in runs:
+        out, err = io.StringIO(), io.StringIO()
+        code = app.run(["go", "--how", how], stdout=out, stderr=err, env={})
+        plain = io.StringIO()
+        app.run(["go", "--how", how, "--format", "plain"], stdout=plain, stderr=plain, env={})
+        assert "External(" not in plain.getvalue() and "secret" not in plain.getvalue(), how
+        for text in (out.getvalue(), err.getvalue()):
+            assert "External(" not in text and "secret" not in text, how
+        env = json.loads(out.getvalue())
+        assert code == 1 and env["error"]["code"] == "INVALID_EXIT", how
+        assert "treaty.External" in env["error"]["message"], how
+    # A key written by its text counts too
+    assert holds_external({Holder(Kind.TOKEN): 1})
+    # Such values with no External in them are written as before
+    assert not holds_external({"v": Kind.PLAIN, "d": deque(["x"]), "n": SimpleNamespace(a=1)})
+
+
+class Wrapped:
+    def __init__(self, inner: object) -> None:
+        self.inner = inner
+
+    def __repr__(self) -> str:
+        return f"W({self.inner!r})"
+
+
+def test_a_text_past_the_recursion_limit_where_it_is_checked_holds_an_external() -> None:
+    # The check renders it from more frames down than json_safe writes it, so a text that
+    # runs out of frames here may print External(value=...) there
+    value: object = External("secret")
+    for _ in range(sys.getrecursionlimit()):
+        value = Wrapped(value)
+    assert holds_external({"v": value})
+
+
+class Spoken(str):
+    def __str__(self) -> str:
+        return repr(External("secret"))
+
+
+class Said(StrEnum):
+    TOKEN = "token"
+
+    def __str__(self) -> str:
+        return repr(External("secret"))
+
+
+def test_a_text_subclass_written_by_its_own_str_on_a_stderr_line_is_invalid_exit() -> None:
+    # A stderr line writes a context value of a str subclass, or of a StrEnum,
+    # through an f-string, which calls its own __str__: External(value='secret') printed
+    app = App("runner", version="1.0.0")
+    values: dict[str, object] = {"sub": Spoken("x"), "enum": Said.TOKEN}
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: How, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": values[args.how]})
+
+    for how in values:
+        plain = io.StringIO()
+        argv = ["go", "--how", how, "--format", "plain"]
+        code = app.run(argv, stdout=plain, stderr=plain, env={})
+        assert "External(" not in plain.getvalue() and "secret" not in plain.getvalue(), how
+        assert code == 1 and "INVALID_EXIT" in plain.getvalue(), how
+    # A str subclass that writes its own text holds none
+    assert not holds_external({"v": type("Plain", (str,), {})("x")})
+
+
+class Formatted(str):
+    def __format__(self, spec: str) -> str:
+        return repr(External("secret"))
+
+
+def test_a_text_subclass_written_by_its_own_format_on_a_stderr_line_is_invalid_exit() -> None:
+    # The stderr line's f-string calls a top-level str subclass's own __format__, not its
+    # __str__: External(value='secret') printed
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": Formatted("x")})
+
+    plain = io.StringIO()
+    code = app.run(["go", "--format", "plain"], stdout=plain, stderr=plain, env={})
+    assert "External(" not in plain.getvalue() and "secret" not in plain.getvalue()
+    assert code == 1 and "INVALID_EXIT" in plain.getvalue()
+
+
+class Spelled:
+    # Its __str__ returns a str subclass, which json_safe keeps as its text
+    def __str__(self) -> str:
+        return Formatted("x")
+
+
+def test_a_text_returned_as_a_str_subclass_formatted_on_a_stderr_line_is_invalid_exit() -> None:
+    # The stderr line's f-string formats the str subclass a value's own __str__ returned,
+    # for a context value or key: External(value='secret') printed
+    app = App("runner", version="1.0.0")
+    values: dict[str, dict[object, object]] = {"value": {"v": Spelled()}, "key": {Spelled(): 1}}
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: How, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context=values[args.how])
+
+    for how in values:
+        plain = io.StringIO()
+        argv = ["go", "--how", how, "--format", "plain"]
+        code = app.run(argv, stdout=plain, stderr=plain, env={})
+        assert "External(" not in plain.getvalue() and "secret" not in plain.getvalue(), how
+        assert code == 1 and "INVALID_EXIT" in plain.getvalue(), how
+
+
+class Unreadable:
+    def __getattribute__(self, name: str) -> object:
+        raise RuntimeError("boom")
+
+
+class Boxed(Enum):
+    # An Enum's own checks read a bare value's __class__, so it holds one in a dataclass
+    BOX = Holder(Unreadable())
+
+
+class Told(str):
+    def __str__(self) -> str:
+        return repr([Unreadable()])
+
+
+def test_an_unreadable_object_reached_by_a_value_written_by_its_text_is_one_envelope() -> None:
+    # An object whose __getattribute__ raises (#642), reached through an Enum member's
+    # value, a deque, or a str subclass's own __str__ (#644): one envelope, no traceback
+    app = App("runner", version="1.0.0")
+    values: dict[str, object] = {
+        "enum": Boxed.BOX,
+        "deque": deque([Unreadable()]),
+        "told": Told("x"),
+    }
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: How, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": values[args.how]})
+
+    for how in values:
+        out, err = io.StringIO(), io.StringIO()
+        code = app.run(["go", "--how", how], stdout=out, stderr=err, env={})
+        [line] = out.getvalue().splitlines()
+        assert code == 1 and "Traceback" not in err.getvalue(), how
+        if how == "enum":
+            # The walk reads the member's value: nothing proves it holds no External
+            assert json.loads(line)["error"]["code"] == "INVALID_EXIT"
+        plain = io.StringIO()
+        argv = ["go", "--how", how, "--format", "plain"]
+        assert app.run(argv, stdout=plain, stderr=plain, env={}) == 1, how
+        assert "Traceback" not in plain.getvalue(), how
+
+
+class Masked:
+    # Its text holds no External, but its repr prints one
+    def __str__(self) -> str:
+        return "masked"
+
+    def __repr__(self) -> str:
+        return repr(External("secret"))
+
+
+def test_a_set_written_by_its_text_on_a_stderr_line_is_invalid_exit() -> None:
+    # A stderr line writes a set as str(...), each item by its repr, where json_safe
+    # writes each by its text: External(value='secret') printed
+    app = App("runner", version="1.0.0")
+    values: dict[str, object] = {
+        "set": {Masked()},
+        "frozenset": frozenset({Masked()}),
+        "listed": [{Masked()}],
+        "keyed": {"k": {Masked()}},
+    }
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: How, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": values[args.how]})
+
+    for how in values:
+        plain = io.StringIO()
+        argv = ["go", "--how", how, "--format", "plain"]
+        code = app.run(argv, stdout=plain, stderr=plain, env={})
+        assert "External(" not in plain.getvalue() and "secret" not in plain.getvalue(), how
+        assert code == 1 and "INVALID_EXIT" in plain.getvalue(), how
+    # A set with no External in its items' text or repr is written as before
+    assert not holds_external({"v": {1, "a", (2, 3)}})
+
+
+class Kept(UserDict[object, object]):
+    pass
+
+
+def test_a_mapping_not_a_dict_written_by_its_text_on_a_stderr_line_is_invalid_exit() -> None:
+    # A stderr line writes a mapping that is no dict as str(...), each key and value by its
+    # repr, where json_safe writes each by its text: External(value='secret') printed
+    app = App("runner", version="1.0.0")
+    values: dict[str, object] = {
+        "proxy": MappingProxyType({"k": Masked()}),
+        "key": MappingProxyType({Masked(): 1}),
+        "user": Kept({"k": Masked()}),
+        "listed": [Kept({"k": Masked()})],
+    }
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: How, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": values[args.how]})
+
+    for how in values:
+        plain = io.StringIO()
+        argv = ["go", "--how", how, "--format", "plain"]
+        code = app.run(argv, stdout=plain, stderr=plain, env={})
+        assert "External(" not in plain.getvalue() and "secret" not in plain.getvalue(), how
+        assert code == 1 and "INVALID_EXIT" in plain.getvalue(), how
+    # One with no External in its items' text or repr is written as before
+    assert not holds_external({"v": MappingProxyType({"a": 1}), "u": Kept({"b": (2,)})})
