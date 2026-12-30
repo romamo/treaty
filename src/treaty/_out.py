@@ -142,8 +142,8 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
         items = value
     elif dataclasses.is_dataclass(value) and not isinstance(value, type):
         # Written as str(...), which embeds a field's External repr (#616); a dataclass
-        # class is not walked
-        items = (_field(value, f.name) for f in dataclasses.fields(value))
+        # class is not walked. Its fields are listed from the class, never the instance
+        items = (_field(value, f.name) for f in dataclasses.fields(type(value)))
     else:
         return False
     # A container or dataclass met again inside itself is not walked again (#595)
@@ -174,7 +174,7 @@ def _key_holds_external(key: object) -> bool:
             stack.extend(item)
         elif dataclasses.is_dataclass(item) and not isinstance(item, type):
             # A dataclass key is written as str(...), each field's repr in it (#616)
-            stack.extend(_field(item, f.name) for f in dataclasses.fields(item))
+            stack.extend(_field(item, f.name) for f in dataclasses.fields(type(item)))
         else:
             continue
         seen.add(id(item))  # the key keeps each container alive, so no id is reused

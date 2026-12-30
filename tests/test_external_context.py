@@ -357,3 +357,29 @@ def test_a_dataclass_field_whose_read_raises_holds_no_external_and_does_not_cras
     code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
     env = json.loads(out.getvalue())
     assert code == 1 and env["error"]["context"] == {"v": "Guarded()"}
+
+
+@dataclass(frozen=True)
+class HidesFields:
+    token: object = None
+
+    def __getattribute__(self, name: str) -> object:
+        if name == "__dataclass_fields__":
+            raise ValueError("sealed")
+        return object.__getattribute__(self, name)
+
+
+def test_a_dataclass_whose_instance_hides_its_fields_does_not_crash() -> None:
+    # The field list is read from the class, never through the instance's user code
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": HidesFields(), HidesFields(): 1})
+
+    out = io.StringIO()
+    code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
+    env = json.loads(out.getvalue())
+    assert code == 1 and env["error"]["context"]["v"] == "HidesFields(token=None)"
+    assert holds_external({"v": HidesFields(External("x"))})
+    assert holds_external({HidesFields(External("x")): 1})
