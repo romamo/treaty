@@ -218,3 +218,39 @@ def test_redacted_with_sets_keeps_a_set_of_its_type(kind: type[frozenset[object]
 def test_redacted_with_sets_lists_a_set_whose_redacted_item_is_unhashable() -> None:
     # A tuple subclass holding a secret becomes a list, which no set can hold
     assert redacted({Hashed((SECRET,))}, redact, sets=True) == [[REDACTED]]
+
+
+class Collides:
+    """Hashed as the redacted text is, its __eq__ raising for another type"""
+
+    def __hash__(self) -> int:
+        return hash(REDACTED)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Collides):
+            raise ValueError("not comparable")
+        return True
+
+    def __str__(self) -> str:
+        return "collides"
+
+
+@dataclass(frozen=True, slots=True)
+class CollidingDataLogin:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT(
+            f"{self.user} is revoked",
+            code="TOKEN_REVOKED",
+            data={"items": {Collides(), self.api_token}},
+        )
+
+
+def test_an_items_raising_eq_in_a_rebuilt_set_is_no_crash() -> None:
+    # Rebuilding the set compares its items by their own __eq__, user code (D-2): one
+    # that raises leaves the set the sorted list it was, never a HANDLER_CRASHED
+    out, err = run_login("json", CollidingDataLogin)
+    assert SECRET not in out + err
+    assert json.loads(out)["error"]["code"] == "INVALID_EXIT"

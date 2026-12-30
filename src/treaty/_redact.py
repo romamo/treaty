@@ -168,13 +168,14 @@ def _set(value: set[object] | frozenset[object], old: list[object], items: list[
 def _kept_set(value: set[object] | frozenset[object], items: list[object]) -> object:
     """A set of ``value``'s type holding the redacted ``items``, built by ``set``'s and
     ``frozenset``'s own constructors, so a subclass's are not run; None when a redacted item
-    is unhashable, such as a tuple subclass become a list"""
+    is unhashable, such as a tuple subclass become a list, or an item's own ``__hash__`` or
+    ``__eq__`` raises"""
     try:
         if isinstance(value, frozenset):
             return frozenset.__new__(type(value), items)
         kept = set.__new__(type(value))
         set.update(kept, items)
-    except TypeError:
+    except Exception:  # noqa: BLE001 - an item's __hash__ and __eq__ are user code
         return None
     return kept
 
