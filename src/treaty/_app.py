@@ -5582,6 +5582,13 @@ class _Run:
         return tuple(shown)
 
     def arg_error(self, exc: ParseError, *, code: str | None = None, **kw: Any) -> Envelope:
+        # An args __post_init__, a scalar's parse= or an exec_fallback may pass anything
+        # as the message or suggestion; the redactor and sentence() take text only (#617,
+        # #620)
+        if not isinstance(exc.message, str):
+            return self._untext_parse_error("message", exc.message, **kw)
+        if exc.suggestion is not None and not isinstance(exc.suggestion, str):
+            return self._untext_parse_error("suggestion", exc.suggestion, **kw)
         rebase_suggestions(exc, self.cwd)
         entry = self.app.exits.framework(FrameworkCode.ARG_ERROR)
         message, context, suggestion = exc.message, exc.context, exc.suggestion
@@ -5610,6 +5617,29 @@ class _Run:
                 fix_required="correct the arguments and reissue",
                 errors=items,
                 corrected_input=corrected if isinstance(corrected, str) else None,
+            ),
+            **kw,
+        )
+
+    def _untext_parse_error(self, part: str, value: object, **kw: Any) -> Envelope:
+        """Exit 1: a phase 1 ``ParseError`` from user code whose message or suggestion,
+        ``part``, is not text. The handler never ran, so the phase is still
+        ``validation``."""
+        entry = self.app.exits.framework(FrameworkCode.GENERAL_ERROR)
+        if self.current is not None:
+            path: str | None = self.current.path.value
+        else:
+            path = None if self.fallback is None else self.fallback.path.value
+        where = "" if path is None else f"Command {path} "
+        return self._envelope(
+            entry.code.value,
+            error=ErrorDetail(
+                code="INVALID_EXIT",
+                message=f"{where}raised a ParseError whose {part} is not text but "
+                f"{type(value).__qualname__}; {part}s are text",
+                retryable=False,
+                context={} if path is None else {"command": path},
+                phase="validation",
             ),
             **kw,
         )
@@ -7467,9 +7497,13 @@ class _Run:
             result = user_code(lambda: fallback(cmd, payload), passing=_HANDLER_SIGNALS)
         except ParseError as exc:
             context = _fallback_context(exc.context, redact)
-            refused = ParseError(
-                redact(exc.message), context=context, suggestion=exc.suggestion, code=exc.code
-            )
+            # A message or suggestion that is not text passes through for arg_error to
+            # refuse (#617, #620); text is redacted (#165)
+            message = redact(exc.message) if isinstance(exc.message, str) else exc.message
+            suggestion = exc.suggestion
+            if isinstance(suggestion, str):
+                suggestion = redact(suggestion)
+            refused = ParseError(message, context=context, suggestion=suggestion, code=exc.code)
             return self.arg_error(refused, started=started, meta=meta)
         except Cancelled as exc:
             return self._cancelled(request.path, exc.signal, started, meta)
