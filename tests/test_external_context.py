@@ -7,8 +7,11 @@ import io
 import json
 import random
 import sys
+from collections import deque
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from enum import Enum
+from types import SimpleNamespace
 
 from conftest import spec_validator
 
@@ -566,3 +569,61 @@ def test_a_field_whose_value_raises_when_walked_is_invalid_exit_not_a_crash() ->
     assert holds_external({"v": Holder(Unlisted())})
     assert holds_external({"v": Holder(Classless())})
     assert holds_external({Holder(Classless()): 1})
+
+
+class Kind(Enum):
+    TOKEN = External("secret")
+    PLAIN = "plain"
+
+
+@dataclass
+class Printed:
+    name: str
+
+    def __post_init__(self) -> None:
+        self._token = External("secret")
+
+    def __str__(self) -> str:
+        return f"Printed({self._token!r})"
+
+
+def written_by_text() -> dict[str, object]:
+    """Values json_safe writes by their text or an Enum member's value, each holding an
+    External the walk of known containers missed (#644, #645)"""
+    return {
+        "enum": Kind.TOKEN,
+        "deque": deque([External("secret")]),
+        "namespace": SimpleNamespace(token=External("secret")),
+        "printed": Printed("x"),
+    }
+
+
+def test_an_external_in_a_value_written_by_its_text_is_invalid_exit_never_its_repr() -> None:
+    # An Enum member's value, a deque, a SimpleNamespace, and a dataclass's own __str__ are
+    # written by their text, which printed External(value='secret') unmasked (#644, #645)
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: How, ctx: Ctx) -> dict[str, str]:
+        how, _, case = args.how.partition(":")
+        context = {"v": written_by_text()[case]}
+        if how == "arg":
+            raise Exit.ARG_ERROR("bad", context=context)
+        if how == "input":
+            raise InputRequired("NEEDS_ANSWER", "need", suggestion="pass --yes", context=context)
+        raise ParseError("bad", context=context)
+
+    runs = [f"parse:{case}" for case in written_by_text()]
+    runs += ["arg:enum", "input:deque", "arg:printed", "input:namespace"]
+    for how in runs:
+        out, err = io.StringIO(), io.StringIO()
+        code = app.run(["go", "--how", how], stdout=out, stderr=err, env={})
+        for text in (out.getvalue(), err.getvalue()):
+            assert "External(" not in text and "secret" not in text, how
+        env = json.loads(out.getvalue())
+        assert code == 1 and env["error"]["code"] == "INVALID_EXIT", how
+        assert "treaty.External" in env["error"]["message"], how
+    # A key written by its text counts too
+    assert holds_external({Holder(Kind.TOKEN): 1})
+    # Such values with no External in them are written as before
+    assert not holds_external({"v": Kind.PLAIN, "d": deque(["x"]), "n": SimpleNamespace(a=1)})
