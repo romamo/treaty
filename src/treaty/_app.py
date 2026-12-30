@@ -4185,6 +4185,15 @@ def _text_keys(value: object, depth: int, path: frozenset[int]) -> object:
     return [_text_keys(v, depth + 1, inner) for v in value]
 
 
+def _context_key(key: object) -> str:
+    """A top-level context key as the JSON envelope writes it, json_safe's spelling, so
+    the redaction and the line read text (#628); a text key stays as it is"""
+    if isinstance(key, str):
+        return key
+    (spelled,) = cast(dict[str, object], json_safe({key: None}))
+    return spelled
+
+
 def _ready(envelope: Envelope) -> Callable[[], Envelope]:
     return lambda: envelope
 
@@ -8066,7 +8075,8 @@ class _Run:
                     self.err.write(f"  {UNTRUSTED_LINE}\n")
                 # REQ-F-034: a context key named like a credential prints [REDACTED],
                 # except treaty's own fields that hold names
-                for key, value in context.items():
+                for raw, value in context.items():
+                    key = _context_key(raw)
                     printed: object = (
                         value if (error.code, key) in NAME_CONTEXT else scrub(key, value)
                     )
