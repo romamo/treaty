@@ -708,3 +708,46 @@ def test_a_text_subclass_written_by_its_own_format_on_a_stderr_line_is_invalid_e
     code = app.run(["go", "--format", "plain"], stdout=plain, stderr=plain, env={})
     assert "External(" not in plain.getvalue() and "secret" not in plain.getvalue()
     assert code == 1 and "INVALID_EXIT" in plain.getvalue()
+
+
+class Unreadable:
+    def __getattribute__(self, name: str) -> object:
+        raise RuntimeError("boom")
+
+
+class Boxed(Enum):
+    # An Enum's own checks read a bare value's __class__, so it holds one in a dataclass
+    BOX = Holder(Unreadable())
+
+
+class Told(str):
+    def __str__(self) -> str:
+        return repr([Unreadable()])
+
+
+def test_an_unreadable_object_reached_by_a_value_written_by_its_text_is_one_envelope() -> None:
+    # An object whose __getattribute__ raises (#642), reached through an Enum member's
+    # value, a deque, or a str subclass's own __str__ (#644): one envelope, no traceback
+    app = App("runner", version="1.0.0")
+    values: dict[str, object] = {
+        "enum": Boxed.BOX,
+        "deque": deque([Unreadable()]),
+        "told": Told("x"),
+    }
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: How, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": values[args.how]})
+
+    for how in values:
+        out, err = io.StringIO(), io.StringIO()
+        code = app.run(["go", "--how", how], stdout=out, stderr=err, env={})
+        [line] = out.getvalue().splitlines()
+        assert code == 1 and "Traceback" not in err.getvalue(), how
+        if how == "enum":
+            # The walk reads the member's value: nothing proves it holds no External
+            assert json.loads(line)["error"]["code"] == "INVALID_EXIT"
+        plain = io.StringIO()
+        argv = ["go", "--how", how, "--format", "plain"]
+        assert app.run(argv, stdout=plain, stderr=plain, env={}) == 1, how
+        assert "Traceback" not in plain.getvalue(), how
