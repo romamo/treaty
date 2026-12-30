@@ -45,14 +45,16 @@ import dataclasses
 import importlib.util
 import inspect
 import json
+import math
 import re
 import types
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from ._command import Command, DangerLevel, build_command
 from ._context import Ctx
+from ._envelope import UNPRINTABLE
 from ._errors import ArgsCrashed, CliExit, ParseError, RegistrationError
 from ._flags import Flag
 
@@ -521,7 +523,25 @@ def _masked(value: object, secrets: set[tuple[str, ...]], path: tuple[str, ...])
         return {k: _masked(v, secrets, (*path, str(k))) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_masked(v, secrets, (*path, str(i))) for i, v in enumerate(value)]
+    if isinstance(value, float) and not math.isfinite(value):
+        return UNPRINTABLE  # JSON has no form for it (#669)
     return value
+
+
+def non_finite(value: object, path: tuple[str, ...] = ()) -> tuple[str, ...] | None:
+    """Where ``value`` holds a float with no JSON form, such as the infinity an MCP
+    client's ``1e999`` reads as (#669); None when it holds none"""
+    if isinstance(value, Mapping):
+        items: Iterable[tuple[object, object]] = value.items()
+    elif isinstance(value, (list, tuple)):
+        items = enumerate(value)
+    else:
+        return path if isinstance(value, float) and not math.isfinite(value) else None
+    for key, held in items:
+        found = non_finite(held, (*path, str(key)))
+        if found is not None:
+            return found
+    return None
 
 
 def advertised_destructive(tool: McpTool) -> bool:

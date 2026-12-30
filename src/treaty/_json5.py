@@ -10,6 +10,7 @@ only to show the caller ``corrected_input``: the input is still refused.
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass
 
@@ -39,20 +40,33 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 class JsonFloat(float):
     """A JSON number with a fraction or an exponent that keeps the text it was written as,
-    so a ``Decimal`` field reads ``12.30`` as written, not as its nearest float"""
+    so a ``Decimal`` field reads ``12.30`` as written, not as its nearest float. One that
+    overflows to infinity, such as ``1e999``, raises ``ValueError``, as the ``Infinity``
+    word does: JSON has no form to write it back in (#669)"""
 
     __slots__ = ("text",)
     text: str
 
     def __new__(cls, text: str) -> JsonFloat:
         number = super().__new__(cls, text)
+        if not math.isfinite(number):
+            raise ValueError(f"{_shown(text)} overflows to infinity, which is not valid JSON")
         number.text = text
         return number
 
 
+def _shown(text: str) -> str:
+    """A number's text cut short for a message: one can run to thousands of digits"""
+    return text if len(text) <= _SHOWN else f"{text[:_SHOWN]}..."
+
+
+_SHOWN = 40
+
+
 def loads_strict(text: str) -> object:
     """``json.loads`` without the NaN and Infinity extensions or repeated keys; also
-    raises ``ValueError`` for an integer longer than the interpreter's digit limit"""
+    raises ``ValueError`` for an integer longer than the interpreter's digit limit and
+    for a number that overflows to infinity"""
     try:
         return json.loads(
             text, parse_constant=_no_constant, object_pairs_hook=_unique, parse_float=JsonFloat
@@ -83,7 +97,8 @@ class _Token:
 
 def loads_forgiving(text: str) -> object:
     """The value of ``text`` as JSON or the JSON5 forms above; ``Unreadable`` otherwise.
-    Strict JSON's own ``ValueError`` (a NaN, an oversized integer, deep nesting) stands."""
+    Strict JSON's own ``ValueError`` (a NaN, an oversized integer, a number that
+    overflows to infinity, deep nesting) stands."""
     try:
         return loads_strict(text)
     except json.JSONDecodeError as exc:
