@@ -5722,10 +5722,14 @@ class _Run:
         values = types.SimpleNamespace(**exc.values)  # what the redactor reads secrets from
         return self._crashed(command, values, exc.cause, started or self.started, meta or {})
 
-    def after_start(self, exc: ParseError, **kw: Any) -> Envelope:
+    def after_start(
+        self, exc: ParseError, *, redact: Callable[[str], str] | None = None, **kw: Any
+    ) -> Envelope:
         """A ``ParseError`` from a handler or a resource's ``acquire``: user code already
         ran, so exit 2 would promise an agent a side-effect-free failure it cannot have
-        (REQ-F-002). Phase 1 checks belong in the args ``__post_init__``."""
+        (REQ-F-002). Phase 1 checks belong in the args ``__post_init__``. ``redact`` is the
+        run's redactor for a ``ParseError`` raised there, whose message and context may
+        hold a secret value, as a handler's ``Exit.ARG_ERROR`` is redacted (#606)"""
         misplaced = self._misplaced_external("a ParseError", exc.context, kw)
         if misplaced is not None:
             return misplaced
@@ -5746,13 +5750,20 @@ class _Run:
                 ),
                 **kw,
             )
+        message, context = exc.message, exc.context
+        if redact is not None:  # after the check above: the redactor takes text only
+            message = redact(message)
+            # json_safe bounds the depth the redaction walks, as the envelope's own does;
+            # keep_keys leaves a True or None key for the terminal to spell as JSON does
+            safe = json_safe(context, keep_keys=True)
+            context = cast(dict[str, object], redacted(safe, redact))
         return self._envelope(
             entry.code.value,
             error=ErrorDetail(
                 code="VALIDATION_AFTER_START",
-                message=exc.message,
+                message=message,
                 retryable=False,
-                context=exc.context,
+                context=context,
                 suggestion=exc.suggestion,
                 phase="execution",
                 fix_required="correct the arguments; the command author should move this "
@@ -6575,7 +6586,8 @@ class _Run:
         except NotModified:
             return self._envelope(0, started=started, meta={**full_meta, "not_modified": True})
         except ParseError as exc:
-            return self.after_start(exc, started=started, meta=full_meta)
+            redact = self._redactor(command, args)
+            return self.after_start(exc, redact=redact, started=started, meta=full_meta)
         except TimeoutExpired as exc:
             self.abandoned = exc.pending
             self._stop_children()
@@ -6935,7 +6947,13 @@ class _Run:
                 self._exit_envelope, command, args, exc, started, partial()
             )
         except ParseError as exc:
-            terminal = functools.partial(self.after_start, exc, started=started, meta=partial())
+            terminal = functools.partial(
+                self.after_start,
+                exc,
+                redact=self._redactor(command, args),
+                started=started,
+                meta=partial(),
+            )
         except TimeoutExpired:
             stop()
             self._stop_children()
