@@ -112,9 +112,14 @@ def test_a_provided_tool_call_with_an_overflowing_number_is_refused(tmp_path: Pa
         assert refused.exit_code == 2 and refused.error is not None
         assert "infinity" in refused.error.message
     assert app._call_provided(provided, {"n": 1e308}, env=env).ok
+    # The mcp package reads a NaN word as nan: refused, and not called an overflow
+    nan = app._call_provided(provided, {"nested": [float("nan")]}, env=env)
+    assert nan.exit_code == 2 and nan.error is not None
+    assert "overflow" not in nan.error.message and "nested/0" in nan.error.message
     logged = [e["args"] for e in strict_lines(log) if e["command"] == "mcp.serve"]
     assert logged == [
         {"tool": "echo", "arguments": {"n": "[UNPRINTABLE]"}},
         {"tool": "echo", "arguments": {"nested": [1, {"m": "[UNPRINTABLE]"}]}},
         {"tool": "echo", "arguments": {"n": 1e308}},
+        {"tool": "echo", "arguments": {"nested": ["[UNPRINTABLE]"]}},
     ]

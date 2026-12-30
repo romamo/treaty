@@ -2390,11 +2390,12 @@ class App:
 
             overflow = non_finite(given)
             if overflow is not None:
-                # An MCP client's 1e999 reads as infinity, as treaty's reader refuses (#669)
+                # An MCP client's 1e999 reads as infinity, as treaty's reader refuses, and
+                # its NaN word as nan (#669)
                 where = "/".join(overflow)
                 refused = ParseError(
-                    f"the arguments of tool {name} hold a number at {where} that overflows "
-                    "to infinity, which is not valid JSON",
+                    f"the arguments of tool {name} hold NaN or infinity at {where}, "
+                    "which is not valid JSON",
                     context={"tool": name, "path": where},
                     suggestion="pass a finite number, or the value as a string",
                 )
