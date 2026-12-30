@@ -77,10 +77,10 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
     ``[UNPRINTABLE]`` when their ``__str__`` raises. A mapping key whose text an earlier
     key took, such as ``"1"`` after ``1`` or a second ``[UNPRINTABLE]``, is suffixed
     ``#2``, ``#3``, and so on, as the redaction walk's are (#589).
-    A container met again inside itself becomes ``[CYCLE]`` there (#583), and past
-    ``MAX_NODES`` values the rest is ``...`` (#598). With ``keep_keys``, a mapping key
-    json.dumps spells itself (``True``, ``None``, ``1.5``) stays as it is, so a terminal
-    still prints it as JSON spells it (#606)"""
+    A container met again inside itself becomes ``[CYCLE]`` there (#583), past
+    ``MAX_NODES`` values the rest is ``...`` (#598), and a set is sorted by text (#607).
+    With ``keep_keys``, a mapping key json.dumps spells itself (``True``, ``None``,
+    ``1.5``) stays as it is, so a terminal still prints it as JSON spells it (#606)"""
     # Imported here, not at the top: _redact imports this module, so a top-level import
     # would be circular. The cycle marker and the path step are #581's, not a second copy
     from ._redact import CYCLE, _entered
@@ -128,7 +128,12 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
                 # A key whose text another took, such as "1" after 1, is suffixed (#589)
                 shown[unique(text, shown)] = safe(v, depth + 1, inner)
             return shown
-        return [safe(v, depth + 1, inner) for v in value]
+        items = [safe(v, depth + 1, inner) for v in value]
+        if isinstance(value, (set, frozenset)):
+            # A set has no order, and a string's hash follows the seed: sorted by text, as
+            # redaction sorts a set it touched, it reads the same on every run (#607, D-11)
+            items.sort(key=printed)
+        return items
 
     return safe(value, 0, frozenset())
 

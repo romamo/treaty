@@ -12,11 +12,12 @@ from treaty._envelope import json_safe
 
 TAGS = frozenset({"delta", "alpha", "echo", "charlie", "bravo", "foxtrot", "golf"})
 
-PROBE = """
+PROBE = f"""
 import json
 from treaty._envelope import json_safe
-print(json.dumps(json_safe({"tags": set(%r), "frozen": frozenset(%r)})))
-""" % (sorted(TAGS), sorted(TAGS))
+tags = {sorted(TAGS)!r}
+print(json.dumps(json_safe({{"tags": set(tags), "frozen": frozenset(tags)}})))
+"""
 
 
 def test_a_clean_set_comes_out_the_same_under_any_hash_seed() -> None:
