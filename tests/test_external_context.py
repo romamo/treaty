@@ -688,3 +688,23 @@ def test_a_text_subclass_written_by_its_own_str_on_a_stderr_line_is_invalid_exit
         assert code == 1 and "INVALID_EXIT" in plain.getvalue(), how
     # A str subclass that writes its own text holds none
     assert not holds_external({"v": type("Plain", (str,), {})("x")})
+
+
+class Formatted(str):
+    def __format__(self, spec: str) -> str:
+        return repr(External("secret"))
+
+
+def test_a_text_subclass_written_by_its_own_format_on_a_stderr_line_is_invalid_exit() -> None:
+    # The stderr line's f-string calls a top-level str subclass's own __format__, not its
+    # __str__: External(value='secret') printed
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": Formatted("x")})
+
+    plain = io.StringIO()
+    code = app.run(["go", "--format", "plain"], stdout=plain, stderr=plain, env={})
+    assert "External(" not in plain.getvalue() and "secret" not in plain.getvalue()
+    assert code == 1 and "INVALID_EXIT" in plain.getvalue()
