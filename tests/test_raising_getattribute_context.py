@@ -74,10 +74,10 @@ def test_a_parse_error_before_start_whose_context_cannot_be_read_is_one_envelope
 def test_a_declared_exit_whose_context_cannot_be_read_is_one_envelope() -> None:
     code, out, _ = run(["fail"])
     [line] = out.splitlines()
-    assert code == 1 and json.loads(line)["ok"] is False
+    assert code == 80 and json.loads(line)["ok"] is False
 
 
-@pytest.mark.parametrize(("command", "expected"), [("parse", 1), ("early", 1), ("fail", 1)])
+@pytest.mark.parametrize(("command", "expected"), [("parse", 1), ("early", 1), ("fail", 80)])
 def test_plain_mode_writes_the_failure_and_returns_its_code(command: str, expected: int) -> None:
     code, out, _ = run([command, "--format", "plain"])
     assert code == expected and out == ""
