@@ -60,14 +60,13 @@ def test_a_parse_error_after_start_whose_context_cannot_be_read_is_one_envelope(
     assert "Traceback" not in err
 
 
-def test_a_parse_error_before_start_writes_what_cannot_be_read_unprintable() -> None:
+def test_a_parse_error_before_start_whose_context_cannot_be_read_is_one_envelope() -> None:
+    # Refused like a phase 1 context holding treaty.External (#640): nothing proves it
+    # holds none
     code, out, err = run(["early"])
     [line] = out.splitlines()
-    envelope = json.loads(line)
-    assert code == 2 and envelope["error"]["context"] == {
-        "v": "[UNPRINTABLE]",
-        "[UNPRINTABLE]": ["[UNPRINTABLE]"],
-    }
+    error = json.loads(line)["error"]
+    assert code == 1 and error["code"] == "INVALID_EXIT" and error["phase"] == "validation"
     assert "Traceback" not in err
 
 
@@ -77,7 +76,7 @@ def test_a_declared_exit_whose_context_cannot_be_read_is_one_envelope() -> None:
     assert code == 1 and json.loads(line)["ok"] is False
 
 
-@pytest.mark.parametrize(("command", "expected"), [("parse", 1), ("early", 2), ("fail", 1)])
+@pytest.mark.parametrize(("command", "expected"), [("parse", 1), ("early", 1), ("fail", 1)])
 def test_plain_mode_writes_the_failure_and_returns_its_code(command: str, expected: int) -> None:
     code, out, _ = run([command, "--format", "plain"])
     assert code == expected and out == ""
