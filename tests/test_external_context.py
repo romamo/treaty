@@ -710,6 +710,30 @@ def test_a_text_subclass_written_by_its_own_format_on_a_stderr_line_is_invalid_e
     assert code == 1 and "INVALID_EXIT" in plain.getvalue()
 
 
+class Spelled:
+    # Its __str__ returns a str subclass, which json_safe keeps as its text
+    def __str__(self) -> str:
+        return Formatted("x")
+
+
+def test_a_text_returned_as_a_str_subclass_formatted_on_a_stderr_line_is_invalid_exit() -> None:
+    # The stderr line's f-string formats the str subclass a value's own __str__ returned,
+    # for a context value or key: External(value='secret') printed
+    app = App("runner", version="1.0.0")
+    values: dict[str, dict[object, object]] = {"value": {"v": Spelled()}, "key": {Spelled(): 1}}
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: How, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context=values[args.how])
+
+    for how in values:
+        plain = io.StringIO()
+        argv = ["go", "--how", how, "--format", "plain"]
+        code = app.run(argv, stdout=plain, stderr=plain, env={})
+        assert "External(" not in plain.getvalue() and "secret" not in plain.getvalue(), how
+        assert code == 1 and "INVALID_EXIT" in plain.getvalue(), how
+
+
 class Unreadable:
     def __getattribute__(self, name: str) -> object:
         raise RuntimeError("boom")
