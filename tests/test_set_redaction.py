@@ -150,3 +150,53 @@ def test_a_set_subclass_holding_a_secret_is_refused_under_its_own_name() -> None
     error = json.loads(out)["error"]
     assert error["code"] == "INVALID_EXIT"
     assert "cannot serialize Tags" in error["message"]
+
+
+@dataclass(frozen=True, slots=True)
+class DataLogin:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT(
+            f"{self.user} is revoked",
+            code="TOKEN_REVOKED",
+            data={"items": {self.api_token}, "frozen": frozenset({self.api_token})},
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class CleanDataLogin:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT(
+            f"{self.user} is revoked",
+            code="TOKEN_REVOKED",
+            data={"items": {self.user}, "frozen": frozenset({self.user})},
+        )
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_set_in_the_data_of_an_exit_from_a_records_post_init_is_refused(fmt: str) -> None:
+    # As in its context (#597), a set in the Exit's data is refused whatever it holds
+    # (#641): one holding a secret gets the clean one's INVALID_EXIT, the secret nowhere
+    out, err = run_login(fmt, DataLogin)
+    clean_out, clean_err = run_login(fmt, CleanDataLogin)
+    assert SECRET not in out + err
+    if fmt == "plain":
+        assert err == clean_err
+        assert err.startswith("sets: INVALID_EXIT: ")
+    else:
+        error = json.loads(out)["error"]
+        assert error == json.loads(clean_out)["error"]
+        assert error["code"] == "INVALID_EXIT"
+        assert "cannot serialize set" in error["message"]
+
+
+def test_a_registered_set_scalar_still_serializes_the_set_in_data() -> None:
+    # A registered scalar still takes the set in the data, and what it writes is redacted
+    out, err = run_login("json", DataLogin, scalar=True)
+    assert SECRET not in out + err
+    assert json.loads(out)["data"] == {"items": REDACTED, "frozen": REDACTED}
