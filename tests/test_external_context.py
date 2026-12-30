@@ -576,6 +576,13 @@ class Kind(Enum):
     PLAIN = "plain"
 
 
+class Shown(Enum):
+    TOKEN = 1
+
+    def __str__(self) -> str:
+        return repr(External("secret"))
+
+
 @dataclass
 class Printed:
     name: str
@@ -595,6 +602,8 @@ def written_by_text() -> dict[str, object]:
         "deque": deque([External("secret")]),
         "namespace": SimpleNamespace(token=External("secret")),
         "printed": Printed("x"),
+        # Its value holds none, but a stderr line writes its own __str__
+        "shown": Shown.TOKEN,
     }
 
 
@@ -614,10 +623,13 @@ def test_an_external_in_a_value_written_by_its_text_is_invalid_exit_never_its_re
         raise ParseError("bad", context=context)
 
     runs = [f"parse:{case}" for case in written_by_text()]
-    runs += ["arg:enum", "input:deque", "arg:printed", "input:namespace"]
+    runs += ["arg:enum", "input:deque", "arg:printed", "input:namespace", "arg:shown"]
     for how in runs:
         out, err = io.StringIO(), io.StringIO()
         code = app.run(["go", "--how", how], stdout=out, stderr=err, env={})
+        plain = io.StringIO()
+        app.run(["go", "--how", how, "--format", "plain"], stdout=plain, stderr=plain, env={})
+        assert "External(" not in plain.getvalue() and "secret" not in plain.getvalue(), how
         for text in (out.getvalue(), err.getvalue()):
             assert "External(" not in text and "secret" not in text, how
         env = json.loads(out.getvalue())
