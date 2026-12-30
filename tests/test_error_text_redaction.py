@@ -5,7 +5,7 @@ on a handler's ``treaty.Exit``, a handler's ``InputRequired``, and an exec_fallb
 
 import io
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
 import pytest
@@ -21,6 +21,11 @@ FIELDS = ("suggestion", "detail", "fix_required")
 class TokenArgs:
     token: str = Flag(default="", secret=True, description="API token")
     field: str = Flag(default="suggestion", description="The field that carries the token")
+
+
+@dataclass(frozen=True, slots=True)
+class Event:
+    n: int
 
 
 def make_app() -> App:
@@ -40,6 +45,19 @@ def make_app() -> App:
     def confirm(args: TokenArgs, ctx: Ctx) -> dict[str, bool]:
         ctx.confirm(f"use {args.token}?")
         return {}
+
+    @app.command(
+        "stream",
+        description="Stream",
+        danger_level="safe",
+        exit_codes=(),
+        streaming=True,
+        timeout=None,
+        interactive=True,
+    )
+    def stream(args: TokenArgs, ctx: Ctx) -> Iterator[Event]:
+        yield Event(1)
+        ctx.confirm(f"use {args.token}?")
 
     return app
 
@@ -114,6 +132,13 @@ def test_a_prompt_off_a_terminal_carries_no_secret_in_json() -> None:
 def test_a_prompt_off_a_terminal_carries_no_secret_in_plain() -> None:
     code, out, err = run(["confirm", "--format", "plain"])
     assert code == 4 and "[REDACTED]" in err
+    assert WORD not in out and WORD not in err
+
+
+@pytest.mark.parametrize("formats", [[], ["--format", "plain"]])
+def test_a_streamed_prompt_off_a_terminal_carries_no_secret(formats: list[str]) -> None:
+    code, out, err = run(["stream", *formats])
+    assert code == 4 and "[REDACTED]" in out + err
     assert WORD not in out and WORD not in err
 
 
