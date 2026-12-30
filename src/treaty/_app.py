@@ -5446,7 +5446,8 @@ class _Run:
     ) -> None:
         """A JSON object in JSON and NDJSON mode, ``message key=value`` otherwise, with the
         trace"""
-        safe = scrub_fields({k: json_safe(v) for k, v in fields.items()}, redact)
+        # json_safe cut each field from its own root, as on main: not cut a level sooner (#584)
+        safe = scrub_fields({k: json_safe(v) for k, v in fields.items()}, redact, cut=False)
         if mode in MACHINE:
             record = {"level": level.value, "message": redact(message), "fields": safe}
             if self.trace_id is not None:
@@ -7420,8 +7421,9 @@ class _Run:
         if self.record_secrets:
             # Serialized, then redacted: a dataclass in the data of an Exit a record's
             # __post_init__ raised holds the record's secret fields too, and only its
-            # leaves change, after arrange_shaped sorted them (#560)
-            data = redacted(data, growing_replacer((), self.record_secrets))
+            # leaves change, after arrange_shaped sorted them (#560). Data is no error
+            # context: written whole, never cut at json_safe's depth (#584)
+            data = redacted(data, growing_replacer((), self.record_secrets), cut=False)
         # REQ-F-078: after the tool's own retries, an agent retrying on top would double them
         retried = exc.retried if isinstance(exc, (RetriesExhausted, NetworkFailure)) else None
         network = exc if isinstance(exc, NetworkFailure) else None
@@ -7664,7 +7666,7 @@ class _Run:
             )
         if isinstance(data, Crashed):
             return self._fallback_failed(cmd, data.exc, redact, started, meta)
-        data = redacted(data, redact)
+        data = redacted(data, redact, cut=False)  # data is no error context: written whole
         envelope = self._envelope(0, data=data, started=started, meta=meta)
         warnings = list(envelope.warnings)
         if data is not None:
