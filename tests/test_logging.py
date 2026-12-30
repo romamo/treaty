@@ -1764,6 +1764,50 @@ def test_audit_false_is_omitted_on_exec_raw_payload_and_app_call(tmp_path: Path)
         assert note_entry(home)["args"] == {**OMITTED_ARGS, "password": "[REDACTED]"}
 
 
+# An audited argument with no JSON form: written as [UNPRINTABLE], never a crash (#666)
+
+
+@dataclass(frozen=True, slots=True)
+class Odd:
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class OddArgs:
+    odd: Odd = Flag(description="An odd value")
+    subject: str = Flag(default="hi", description="Subject")
+
+
+def looped(text: str) -> object:
+    held: list[object] = [text]
+    held.append(held)
+    return held
+
+
+def odd_app(parse: Callable[[str], object]) -> App:
+    app = App(BASE, version="1.0.0")
+    app.scalar(Odd, parse=parse)
+
+    @app.command("odd", description="Take an odd value", danger_level="safe", exit_codes=())
+    def odd(args: OddArgs, ctx: Ctx) -> dict[str, str]:
+        return {"subject": args.subject}
+
+    return app
+
+
+@pytest.mark.parametrize("parse", [looped, lambda text: float("nan")], ids=["cycle", "nan"])
+def test_an_audited_argument_with_no_json_form_is_unprintable_in_the_log(
+    tmp_path: Path, parse: Callable[[str], object]
+) -> None:
+    argv = ["odd", "--odd", "x", "--format", "json"]
+    code, out, _ = run(odd_app(parse), argv, data_env(tmp_path))
+    assert code == 0
+    assert envelope_of(out)["data"] == {"subject": "hi"}
+    [entry] = entries(tmp_path)
+    assert entry["args"] == {"odd": "[UNPRINTABLE]", "subject": "hi"}
+    assert entry["exit_code"] == 0
+
+
 def test_the_manifest_and_schemas_mark_audit_false_fields() -> None:
     app = note_app()
     manifest = app.manifest()
