@@ -1808,6 +1808,39 @@ def test_an_audited_argument_with_no_json_form_is_unprintable_in_the_log(
     assert entry["exit_code"] == 0
 
 
+# An audited argument whose scalar's serialize= raises: user code, written as
+# [UNPRINTABLE], never a crash (#668)
+
+
+@dataclass(frozen=True, slots=True)
+class BrokenArgs:
+    odd: Odd = Flag(description="An odd value")
+    hidden: Odd = Flag(description="An odd value kept out of the log", audit=False)
+
+
+def broken_serialize(value: Odd) -> str:
+    raise RuntimeError(f"cannot serialize {value.text}")
+
+
+def test_an_audited_argument_whose_serialize_raises_is_unprintable_in_the_log(
+    tmp_path: Path,
+) -> None:
+    app = App(BASE, version="1.0.0")
+    app.scalar(Odd, parse=Odd, serialize=broken_serialize)
+
+    @app.command("odd", description="Take an odd value", danger_level="safe", exit_codes=())
+    def odd(args: BrokenArgs, ctx: Ctx) -> dict[str, str]:
+        return {"odd": args.odd.text}
+
+    argv = ["odd", "--odd", "x", "--hidden", "y", "--format", "json"]
+    code, out, _ = run(app, argv, data_env(tmp_path))
+    assert code == 0
+    assert envelope_of(out)["data"] == {"odd": "x"}
+    [entry] = entries(tmp_path)
+    assert entry["args"] == {"odd": "[UNPRINTABLE]", "hidden": "[OMITTED]"}
+    assert entry["exit_code"] == 0
+
+
 def test_the_manifest_and_schemas_mark_audit_false_fields() -> None:
     app = note_app()
     manifest = app.manifest()
