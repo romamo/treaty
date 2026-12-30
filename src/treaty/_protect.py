@@ -33,6 +33,7 @@ from ._errors import RegistrationError
 from ._out import arrange, data_path, is_binary, out_spec, pick, sorted_indices, union_of
 from ._redact import public_key_name, secret_field
 from ._refs import defs_of
+from ._schema import MAX_OUTPUT_DEPTH
 from ._types import is_dataclass_type, resolve_alias, strip_optional, type_hints, union_members
 
 SOURCE_KEY = "_source"
@@ -132,17 +133,19 @@ class Shape:
 
 
 def shape_of(
-    value: object, adapters: OutputAdapters, open_: frozenset[int] = frozenset()
+    value: object, adapters: OutputAdapters, open_: frozenset[int] = frozenset(), depth: int = 0
 ) -> object:
     """What ``protect`` walks ``value``'s JSON form as: a dataclass or an output adapter's
     type is its own; an array or an object holding one is a ``Shape``; else ``object``.
     ``open_`` holds the ids of the containers being walked: one met again inside itself
     has no shape, and serializing it reports the cycle (#631); a value shared by two
-    branches is no cycle and keeps its shape in both."""
+    branches is no cycle and keeps its shape in both. ``depth`` counts the containers
+    above ``value``: one past ``MAX_OUTPUT_DEPTH`` has no shape either, and serializing
+    it refuses the depth (#639)."""
     kind = type(value)
     if dataclasses.is_dataclass(kind) or adapters.for_type(kind) is not None:
         return kind
-    if id(value) in open_:
+    if id(value) in open_ or depth >= MAX_OUTPUT_DEPTH:
         return object
     pairs: list[tuple[str | int, object]]
     if isinstance(value, (list, tuple)):
@@ -153,7 +156,7 @@ def shape_of(
     else:
         return object
     inside = open_ | {id(value)}
-    of = {k: t for k, v in pairs if (t := shape_of(v, adapters, inside)) is not object}
+    of = {k: t for k, v in pairs if (t := shape_of(v, adapters, inside, depth + 1)) is not object}
     return Shape(of) if of else object
 
 
