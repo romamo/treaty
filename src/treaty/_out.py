@@ -179,8 +179,10 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
         return False
     if isinstance(value, Mapping) and any(_text_holds_external(k) for k in value):
         return True
-    if isinstance(value, (set, frozenset)) and _text_holds_external(value):
-        # A stderr line writes a set as str(...), each item by its repr, not its text
+    written = isinstance(value, (set, frozenset)) or not isinstance(value, (dict, list, tuple))
+    if written and _text_holds_external(value):
+        # A stderr line writes a set, or a mapping that is no dict, as str(...), each item
+        # by its repr, not its text
         return True
     return any(_holds_external(v, depth + 1, inner) for v in items)
 
