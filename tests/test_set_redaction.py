@@ -150,3 +150,107 @@ def test_a_set_subclass_holding_a_secret_is_refused_under_its_own_name() -> None
     error = json.loads(out)["error"]
     assert error["code"] == "INVALID_EXIT"
     assert "cannot serialize Tags" in error["message"]
+
+
+@dataclass(frozen=True, slots=True)
+class DataLogin:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT(
+            f"{self.user} is revoked",
+            code="TOKEN_REVOKED",
+            data={"items": {self.api_token}, "frozen": frozenset({self.api_token})},
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class CleanDataLogin:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT(
+            f"{self.user} is revoked",
+            code="TOKEN_REVOKED",
+            data={"items": {self.user}, "frozen": frozenset({self.user})},
+        )
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_set_in_the_data_of_an_exit_from_a_records_post_init_is_refused(fmt: str) -> None:
+    # As in its context (#597), a set in the Exit's data is refused whatever it holds
+    # (#641): one holding a secret gets the clean one's INVALID_EXIT, the secret nowhere
+    out, err = run_login(fmt, DataLogin)
+    clean_out, clean_err = run_login(fmt, CleanDataLogin)
+    assert SECRET not in out + err
+    if fmt == "plain":
+        assert err == clean_err
+        assert err.startswith("sets: INVALID_EXIT: ")
+    else:
+        error = json.loads(out)["error"]
+        assert error == json.loads(clean_out)["error"]
+        assert error["code"] == "INVALID_EXIT"
+        assert "cannot serialize set" in error["message"]
+
+
+def test_a_registered_set_scalar_still_serializes_the_set_in_data() -> None:
+    # A registered scalar still takes the set in the data, and what it writes is redacted
+    out, err = run_login("json", DataLogin, scalar=True)
+    assert SECRET not in out + err
+    assert json.loads(out)["data"] == {"items": REDACTED, "frozen": REDACTED}
+
+
+class FrozenTags(frozenset[object]):
+    """A frozenset subclass"""
+
+
+@pytest.mark.parametrize("kind", [set, frozenset, Tags, FrozenTags])
+def test_redacted_with_sets_keeps_a_set_of_its_type(kind: type[frozenset[object]]) -> None:
+    # For a value not yet serialized: the strict serializer still sees the set (#641)
+    shown = redacted({"items": kind({SECRET, "plain"})}, redact, sets=True)
+    assert isinstance(shown, dict)
+    assert type(shown["items"]) is kind
+    assert shown["items"] == {REDACTED, "plain"}
+
+
+def test_redacted_with_sets_lists_a_set_whose_redacted_item_is_unhashable() -> None:
+    # A tuple subclass holding a secret becomes a list, which no set can hold
+    assert redacted({Hashed((SECRET,))}, redact, sets=True) == [[REDACTED]]
+
+
+class Collides:
+    """Hashed as the redacted text is, its __eq__ raising for another type"""
+
+    def __hash__(self) -> int:
+        return hash(REDACTED)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Collides):
+            raise ValueError("not comparable")
+        return True
+
+    def __str__(self) -> str:
+        return "collides"
+
+
+@dataclass(frozen=True, slots=True)
+class CollidingDataLogin:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT(
+            f"{self.user} is revoked",
+            code="TOKEN_REVOKED",
+            data={"items": {Collides(), self.api_token}},
+        )
+
+
+def test_an_items_raising_eq_in_a_rebuilt_set_is_no_crash() -> None:
+    # Rebuilding the set compares its items by their own __eq__, user code (D-2): one
+    # that raises leaves the set the sorted list it was, never a HANDLER_CRASHED
+    out, err = run_login("json", CollidingDataLogin)
+    assert SECRET not in out + err
+    assert json.loads(out)["error"]["code"] == "INVALID_EXIT"
