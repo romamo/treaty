@@ -7385,6 +7385,11 @@ class _Run:
         except Exception as err:  # noqa: BLE001 - a scalar's serialize= is handler code
             return self._crashed(command, args, err, started, meta)
         assert isinstance(context, dict)
+        if self.record_secrets:
+            # Serialized, then redacted: a dataclass in the data of an Exit a record's
+            # __post_init__ raised holds the record's secret fields too, and only its
+            # leaves change, after arrange_shaped sorted them (#560)
+            data = redacted(data, replacer(self.record_secrets))
         # REQ-F-078: after the tool's own retries, an agent retrying on top would double them
         retried = exc.retried if isinstance(exc, (RetriesExhausted, NetworkFailure)) else None
         network = exc if isinstance(exc, NetworkFailure) else None
