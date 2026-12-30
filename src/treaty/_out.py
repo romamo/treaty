@@ -140,8 +140,7 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
         return False
     if isinstance(value, Mapping):
         return any(
-            _key_holds_external(k) or _holds_external(v, depth + 1, inner)
-            for k, v in value.items()
+            _key_holds_external(k) or _holds_external(v, depth + 1, inner) for k, v in value.items()
         )
     return any(_holds_external(v, depth + 1, inner) for v in value)
 
