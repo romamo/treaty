@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import io
 import itertools
 import json
 import threading
 import warnings
+import weakref
 from collections.abc import Coroutine
 from typing import Any
 
@@ -181,6 +183,43 @@ def test_concurrent_runs_keep_their_own_forgotten_awaits() -> None:
     assert len({name for [names] in reported for name in names}) == 20
     assert all(e["warnings"] == [] for e in results["clean"])
     assert warnings.showwarning is before
+
+
+def test_a_coroutine_the_garbage_collector_frees_is_reported_in_no_run() -> None:
+    """#555: a coroutine run A left in a reference cycle, freed by a collection inside
+    run B's handler, is not B's forgotten await; B's own is still reported"""
+    app = App("aio", version="1.0.0")
+    refs: list[weakref.ref[Coroutine[Any, Any, None]]] = []
+
+    async def cyclic() -> None:
+        await asyncio.sleep(0)
+
+    async def own() -> None:
+        await asyncio.sleep(0)
+
+    @app.command("leave", description="Leave", danger_level="safe", exit_codes=())
+    def leave(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        coroutine = cyclic()
+        refs.append(weakref.ref(coroutine))
+        cycle: list[object] = [coroutine]
+        cycle.append(cycle)
+        return {}
+
+    @app.command("collect", description="Collect", danger_level="safe", exit_codes=())
+    def collect(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        assert refs[0]() is not None, "an earlier collection freed the coroutine"
+        gc.collect()
+        assert refs[0]() is None
+        own()
+        return {}
+
+    before = warnings.showwarning
+    assert app.call("leave", {}).to_json()["warnings"] == []
+    envelope = app.call("collect", {}).to_json()
+    assert envelope["ok"] is True
+    assert unawaited(envelope) == [[own.__qualname__]]
+    assert warnings.showwarning is before
+    assert not [c for c in gc.callbacks if c.__module__.startswith("treaty")]
 
 
 def test_a_run_whose_hook_was_taken_off_does_not_keep_the_next_runs_hook() -> None:
