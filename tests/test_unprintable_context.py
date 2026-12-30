@@ -174,6 +174,20 @@ def test_a_declared_exit_with_an_unreadable_context_value_in_plain_format() -> N
     assert "Traceback" not in err.getvalue()
 
 
+def test_a_declared_exit_with_an_unreadable_nested_context_key_is_invalid_exit() -> None:
+    # A key is not text unless its type says so, and reading that runs its __getattribute__
+    app = App("probe", version="1.0.0")
+
+    @app.command("get", description="Get", danger_level="safe", exit_codes=("NOT_FOUND",))
+    def get(args: NoArgs, ctx: Ctx) -> dict[str, bool]:
+        raise Exit.NOT_FOUND("missing", context={"v": {Unreadable(): 1}})
+
+    out, err = io.StringIO(), io.StringIO()
+    app.run(["get"], stdin=io.StringIO(), stdout=out, stderr=err, env={}, isatty=False)
+    assert json.loads(out.getvalue())["error"]["code"] == "INVALID_EXIT"
+    assert "Traceback" not in err.getvalue()
+
+
 def test_unreadable_output_data_still_fails() -> None:
     # The placeholder is for an error's context only: data has no such stand-in
     app = App("probe", version="1.0.0")
