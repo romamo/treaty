@@ -200,7 +200,7 @@ entry that supersedes it, never by editing an old one.
 
 ## D-24: An implement plan allows the whole of src/treaty/
 
-- Decided: 2026-12-30, in shipmill/shipmill#2183
+- Decided: 2026-12-30, in romamo/treaty#682
 - Rule: The `- Files:` line of a triage verdict that sends an issue to an implementer allows `src/treaty/` and `tests/` as folders, each written with its closing slash, whenever the work changes the package; the plan's steps still name the modules it expects to change. Every other path the work needs is listed by name: docs, DECISIONS.md, pyproject.toml, uv.lock, .github/ and the rest. The reviewer treats a changed module the issue does not need as a finding. It holds for verdicts written after this entry; it widens no open pull request, and changes no other question: a contract change, a departure from an entry here, security and dependencies are asked or told as before
 - Why: A fix here often reaches a neighbouring module (redaction, the envelope and records share walks), and a verdict that named one to three modules made the merge gate ask the maintainer about each further one, and again after each change to it: 13 scope questions on 8 pull requests from 2026-12-28 to 30, every one of the 11 answered taking the recommended option. The cost is that code no longer stops an agent from changing an unrelated module of the package; review and the tests do. Meant to last until shipmill can land such a file with notice (shipmill/shipmill#2183, accepted and waiting for its 1.0)
 - Applies to: triage verdicts, Files:, allowed files, src/treaty/, tests/
