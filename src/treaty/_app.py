@@ -2386,6 +2386,19 @@ class App:
                     suggestion=f"pass {CONFIRM_KEY}: true to apply",
                 )
                 return run.arg_error(refused, meta=meta)
+            from ._mcp_serve import non_finite
+
+            overflow = non_finite(given)
+            if overflow is not None:
+                # An MCP client's 1e999 reads as infinity, as treaty's reader refuses (#669)
+                where = "/".join(overflow)
+                refused = ParseError(
+                    f"the arguments of tool {name} hold a number at {where} that overflows "
+                    "to infinity, which is not valid JSON",
+                    context={"tool": name, "path": where},
+                    suggestion="pass a finite number, or the value as a string",
+                )
+                return run.arg_error(refused, meta=meta)
             problems = provided.problems(given, run._redactor(command, None))
             if problems:
                 first = problems[0]
