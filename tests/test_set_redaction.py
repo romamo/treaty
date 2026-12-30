@@ -200,3 +200,21 @@ def test_a_registered_set_scalar_still_serializes_the_set_in_data() -> None:
     out, err = run_login("json", DataLogin, scalar=True)
     assert SECRET not in out + err
     assert json.loads(out)["data"] == {"items": REDACTED, "frozen": REDACTED}
+
+
+class FrozenTags(frozenset[object]):
+    """A frozenset subclass"""
+
+
+@pytest.mark.parametrize("kind", [set, frozenset, Tags, FrozenTags])
+def test_redacted_with_sets_keeps_a_set_of_its_type(kind: type[frozenset[object]]) -> None:
+    # For a value not yet serialized: the strict serializer still sees the set (#641)
+    shown = redacted({"items": kind({SECRET, "plain"})}, redact, sets=True)
+    assert isinstance(shown, dict)
+    assert type(shown["items"]) is kind
+    assert shown["items"] == {REDACTED, "plain"}
+
+
+def test_redacted_with_sets_lists_a_set_whose_redacted_item_is_unhashable() -> None:
+    # A tuple subclass holding a secret becomes a list, which no set can hold
+    assert redacted({Hashed((SECRET,))}, redact, sets=True) == [[REDACTED]]

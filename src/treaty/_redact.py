@@ -108,17 +108,21 @@ def _entered(value: object, path: frozenset[int]) -> frozenset[int] | None:
     return path | {id(value)}
 
 
-def redacted(value: object, redact: Callable[[str], str], *, cut: bool = True) -> object:
+def redacted(
+    value: object, redact: Callable[[str], str], *, cut: bool = True, sets: bool = False
+) -> object:
     """A JSON value with the run's secret values replaced: in every string, and a number
     equal to a numeric secret (#258), mapping keys included (#262). A container that holds
     itself becomes ``[CYCLE]`` where it comes back (#580), and what lies deeper than
     ``json_safe``'s limit becomes ``...`` (#584), unless ``cut`` is off: a command's
-    ``data``, which ``json_safe`` never cuts, is written whole"""
-    return _redacted(value, redact, frozenset(), cut)
+    ``data``, which ``json_safe`` never cuts, is written whole. With ``sets``, a set holding a
+    secret stays a set of its type where it can, for a value not yet serialized: the strict
+    serializer refuses it, or a registered scalar takes it, as it would a clean one (#641)"""
+    return _redacted(value, redact, frozenset(), cut, sets)
 
 
 def _redacted(
-    value: object, redact: Callable[[str], str], path: frozenset[int], cut: bool
+    value: object, redact: Callable[[str], str], path: frozenset[int], cut: bool, sets: bool
 ) -> object:
     if cut and len(path) > _MAX_DEPTH:  # one id per container above, so its size is the depth
         return CUT
@@ -130,18 +134,22 @@ def _redacted(
     if inner is None:
         return CYCLE
     if isinstance(value, dict):
-        return _keyed(((k, _redacted(v, redact, inner, cut)) for k, v in value.items()), redact)
+        return _keyed(
+            ((k, _redacted(v, redact, inner, cut, sets)) for k, v in value.items()), redact
+        )
     if isinstance(value, list):
-        return [_redacted(v, redact, inner, cut) for v in value]
+        return [_redacted(v, redact, inner, cut, sets) for v in value]
     if isinstance(value, (set, frozenset)):
         items = list(value)
-        return _set(value, items, [_redacted(v, redact, inner, cut) for v in items])
+        new = [_redacted(v, redact, inner, cut, sets) for v in items]
+        kept = _kept_set(value, new) if sets and not _kept(new, items) else None
+        return _set(value, items, new) if kept is None else kept
     old = _items(value)
     if old is None:
         return REDACTED
     if _field_names(value):  # rebuilt by _make in storage order, as _scrub reads it (#602)
         old = list(tuple.__iter__(value))
-    return _tuple(value, old, [_redacted(v, redact, inner, cut) for v in old])
+    return _tuple(value, old, [_redacted(v, redact, inner, cut, sets) for v in old])
 
 
 _CONTAINERS = (dict, list, tuple, set, frozenset)
@@ -155,6 +163,20 @@ def _set(value: set[object] | frozenset[object], old: list[object], items: list[
     if _kept(items, old):
         return value
     return sorted(items, key=printed)
+
+
+def _kept_set(value: set[object] | frozenset[object], items: list[object]) -> object:
+    """A set of ``value``'s type holding the redacted ``items``, built by ``set``'s and
+    ``frozenset``'s own constructors, so a subclass's are not run; None when a redacted item
+    is unhashable, such as a tuple subclass become a list"""
+    try:
+        if isinstance(value, frozenset):
+            return frozenset.__new__(type(value), items)
+        kept = set.__new__(type(value))
+        set.update(kept, items)
+    except TypeError:
+        return None
+    return kept
 
 
 def _items(value: tuple[object, ...]) -> list[object] | None:
