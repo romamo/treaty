@@ -33,7 +33,7 @@ from ._envelope import CUT, UNPRINTABLE, NodeBudget, class_reads
 from ._errors import RegistrationError, SchemaError
 from ._flags import FLAG_META
 from ._out import Binary, External, out_spec, union_of
-from ._redact import secret_field
+from ._redact import REDACTED, entries_of, items_of, secret_field
 from ._refs import DEFS_KEY, DEFS_PREFIX, defs_of, free_name, rename_refs, with_defs
 from ._scalars import DATE_TEXT, DATETIME_TEXT, DECIMAL_TEXT, ScalarRegistry
 from ._types import (
@@ -549,11 +549,16 @@ class _Jsonable:
         # A try costs nothing until a SchemaError passes it; it gains its key on the way out,
         # so no path is built for a value that converts. An item past the budget is CUT,
         # checked here rather than in a helper: a frame per level more would reach the
-        # recursion limit before MAX_OUTPUT_DEPTH
+        # recursion limit before MAX_OUTPUT_DEPTH. In an error's context, a subclass's own
+        # iteration is user code: one that raises is written as REDACTED, and the run keeps
+        # its declared code (#596); handler data fails as it always did
         budget = self.budget
         if isinstance(value, (list, tuple)):
+            seq = items_of(value) if self.context else value
+            if seq is None:
+                return REDACTED
             items: list[object] = []
-            for i, v in enumerate(value):
+            for i, v in enumerate(seq):
                 try:
                     items.append(CUT if budget and budget.spent() else self.value(v, depth))
                 except SchemaError as exc:
@@ -561,8 +566,11 @@ class _Jsonable:
                     raise
             return items
         if isinstance(value, dict):
+            entries = entries_of(value) if self.context else value.items()
+            if entries is None:
+                return REDACTED
             out: dict[str, object] = {}
-            for k, v in value.items():
+            for k, v in entries:
                 # In a context, a key whose __class__ read raises is no str either (#651)
                 if (self.context and not class_reads(k)) or not isinstance(k, str):
                     raise SchemaError(f"dict keys must be str, got {type(k).__name__}")

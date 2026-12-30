@@ -78,12 +78,14 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
     key took, such as ``"1"`` after ``1`` or a second ``[UNPRINTABLE]``, is suffixed
     ``#2``, ``#3``, and so on, as the redaction walk's are (#589).
     A container met again inside itself becomes ``[CYCLE]`` there (#583), and past
-    ``MAX_NODES`` values the rest is ``...`` (#598). With ``keep_keys``, a mapping key
-    json.dumps spells itself (``True``, ``None``, ``1.5``) stays as it is, so a terminal
-    still prints it as JSON spells it (#606)"""
+    ``MAX_NODES`` values the rest is ``...`` (#598). A container subclass whose own
+    ``__iter__`` or ``items()`` raises is written as ``[REDACTED]`` (#596). With
+    ``keep_keys``, a mapping key json.dumps spells itself (``True``, ``None``, ``1.5``)
+    stays as it is, so a terminal still prints it as JSON spells it (#606)"""
     # Imported here, not at the top: _redact imports this module, so a top-level import
-    # would be circular. The cycle marker and the path step are #581's, not a second copy
-    from ._redact import CYCLE, _entered
+    # would be circular. The cycle marker and the path step are #581's, not a second copy,
+    # and a subclass's items are read as the redaction walks read them
+    from ._redact import CYCLE, REDACTED, _entered, entries_of, items_of
 
     budget = NodeBudget()
 
@@ -119,8 +121,11 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
         if inner is None:
             return CYCLE
         if isinstance(value, Mapping):
+            entries = entries_of(value)
+            if entries is None:
+                return REDACTED
             shown: dict[object, object] = {}
-            for k, v in value.items():
+            for k, v in entries:
                 text = key(k)
                 if not isinstance(text, str):  # a key keep_keys kept
                     shown[text] = safe(v, depth + 1, inner)
@@ -128,7 +133,10 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
                 # A key whose text another took, such as "1" after 1, is suffixed (#589)
                 shown[unique(text, shown)] = safe(v, depth + 1, inner)
             return shown
-        return [safe(v, depth + 1, inner) for v in value]
+        items = items_of(value)
+        if items is None:
+            return REDACTED
+        return [safe(v, depth + 1, inner) for v in items]
 
     return safe(value, 0, frozenset())
 
