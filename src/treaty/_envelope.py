@@ -31,6 +31,17 @@ def printed(value: object) -> str:
         return UNPRINTABLE
 
 
+def class_reads(value: object) -> bool:
+    """Reading ``value.__class__`` raises nothing. ``isinstance`` reads it when the type
+    doesn't match, through the object's ``__getattribute__``; an object whose read raises
+    is written as ``[UNPRINTABLE]`` (#642)"""
+    try:
+        value.__class__  # noqa: B018 - the read is the check
+    except Exception:  # noqa: BLE001 - an object's __getattribute__ is user code
+        return False
+    return True
+
+
 def json_safe(value: object) -> object:
     """Error context is diagnostic and holds whatever a parser or handler put there:
     rejected input (NaN, an int too long for ``str()``, deep nesting) or objects such
@@ -42,6 +53,8 @@ def json_safe(value: object) -> object:
     from ._redact import CYCLE, _entered
 
     def key(k: object) -> str:
+        if not class_reads(k):
+            return UNPRINTABLE
         # An int key too long for str() is spelled as such a value is (#629)
         if isinstance(k, int) and k.bit_length() > 1000:
             return f"an integer of {k.bit_length()} bits"
@@ -50,6 +63,8 @@ def json_safe(value: object) -> object:
     def safe(value: object, depth: int, path: frozenset[int]) -> object:
         if depth > _MAX_DEPTH:
             return "..."
+        if not class_reads(value):
+            return UNPRINTABLE
         if value is None or isinstance(value, (bool, str)):
             return value
         if isinstance(value, float):

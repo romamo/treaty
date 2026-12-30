@@ -132,21 +132,25 @@ def holds_external(value: object) -> bool:
 
 
 def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
-    if isinstance(value, External):
-        return True
-    if depth > 64:
-        return False
     items: Iterable[object]
-    if isinstance(value, Mapping):
-        items = value.values()
-    elif isinstance(value, (list, tuple, set, frozenset)):
-        items = value
-    elif _field_names(value):
-        # Written as str(...), its whole text past any depth limit, as a key is (#616); a
-        # dataclass class is not walked
-        return _key_holds_external(value)
-    else:
-        return False
+    try:
+        if isinstance(value, External):
+            return True
+        if depth > 64:
+            return False
+        if isinstance(value, Mapping):
+            items = value.values()
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            items = value
+        elif _field_names(value):
+            # Written as str(...), its whole text past any depth limit, as a key is (#616); a
+            # dataclass class is not walked
+            return _key_holds_external(value)
+        else:
+            return False
+    except Exception:  # noqa: BLE001 - isinstance reads a value's __class__, which is user code
+        # Nothing proves it holds no External, so it counts as holding one (#642)
+        return True
     # A container met again inside itself is not walked again (#595)
     inner = _entered(value, path)
     if inner is None:
