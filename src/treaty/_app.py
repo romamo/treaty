@@ -5728,8 +5728,9 @@ class _Run:
         """A ``ParseError`` from a handler or a resource's ``acquire``: user code already
         ran, so exit 2 would promise an agent a side-effect-free failure it cannot have
         (REQ-F-002). Phase 1 checks belong in the args ``__post_init__``. ``redact`` is the
-        run's redactor for a ``ParseError`` raised there, whose message and context may
-        hold a secret value, as a handler's ``Exit.ARG_ERROR`` is redacted (#606)"""
+        run's redactor for a ``ParseError`` raised there, whose message, context, and
+        suggestion may hold a secret value, as a handler's ``Exit.ARG_ERROR`` is redacted
+        (#606, #609)"""
         misplaced = self._misplaced_external("a ParseError", exc.context, kw)
         if misplaced is not None:
             return misplaced
@@ -5750,9 +5751,11 @@ class _Run:
                 ),
                 **kw,
             )
-        message, context = exc.message, exc.context
+        message, context, suggestion = exc.message, exc.context, exc.suggestion
         if redact is not None:  # after the check above: the redactor takes text only
             message = redact(message)
+            if isinstance(suggestion, str):
+                suggestion = redact(suggestion)
             # json_safe bounds the depth the redaction walks, as the envelope's own does;
             # keep_keys leaves a True or None key for the terminal to spell as JSON does
             safe = json_safe(context, keep_keys=True)
@@ -5764,7 +5767,7 @@ class _Run:
                 message=message,
                 retryable=False,
                 context=context,
-                suggestion=exc.suggestion,
+                suggestion=suggestion,
                 phase="execution",
                 fix_required="correct the arguments; the command author should move this "
                 "check into the args dataclass's __post_init__ so it runs before any side effect",
@@ -7270,10 +7273,11 @@ class _Run:
                     f"{type(message).__qualname__}; messages are text"
                 )
                 return self._broken(command, "INVALID_EXIT", message, started, meta)
+            suggestion = exc.suggestion
             rejected = ParseError(
                 message,
                 context=cast(dict[str, object], redacted(json_safe(exc.context), redact)),
-                suggestion=exc.suggestion,
+                suggestion=redact(suggestion) if isinstance(suggestion, str) else suggestion,
             )
             return self.after_start(rejected, started=started, meta=meta)
         # The codes the manifest lists for this command without a declaration; any other
