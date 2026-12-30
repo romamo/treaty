@@ -7,7 +7,7 @@ import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from treaty import App, ParseError
+from treaty import App, External, ParseError
 from treaty._prompt import InputRequired
 
 WORD = "sk_live_abcdef"
@@ -60,3 +60,39 @@ def test_a_dataclass_in_an_input_required_context_is_redacted() -> None:
     envelope = json.loads(out)
     assert envelope["error"]["code"] == "NEEDS_ANSWER"
     assert envelope["error"]["context"]["box"] == "Box(value=[REDACTED])"
+
+
+@dataclass(frozen=True)
+class Key:
+    value: object
+
+
+EXTERNAL_CONTEXTS: dict[str, dict] = {
+    "value": {"v": External("secret")},
+    "list": {"v": [External("secret")]},
+    "key": {External("secret"): 1},
+    "dataclass_key": {Key(External("secret")): 1},
+}
+
+
+class RaisesExternal:
+    def __init__(self, how: str, raised: str) -> None:
+        self.how, self.raised = how, raised
+
+    def __call__(self, cmd: str, payload: Mapping[str, object]) -> object:
+        context = EXTERNAL_CONTEXTS[self.how]
+        if self.raised == "input":
+            raise InputRequired("NEEDS_ANSWER", "need", suggestion="pass --yes", context=context)
+        raise ParseError("bad", context=context)
+
+
+def test_external_in_an_exec_fallback_refusal_is_invalid_exit_never_its_repr() -> None:
+    # #638: a ParseError or InputRequired from exec_fallback wrote an External in its
+    # context as "External(value='secret')"
+    for raised in ("parse", "input"):
+        for how in EXTERNAL_CONTEXTS:
+            out = fallback_out(RaisesExternal(how, raised))
+            assert "External(" not in out and "secret" not in out, (raised, how)
+            error = json.loads(out)["error"]
+            assert error["code"] == "INVALID_EXIT", (raised, how)
+            assert "treaty.External" in error["message"]
