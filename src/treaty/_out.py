@@ -266,11 +266,14 @@ def _renders_external(value: object, written: bool) -> bool:
     """Making ``value``'s text, ``str(...)`` where it is ``written``, else ``repr(...)``,
     makes an External's text. One whose text can't be made is written as
     ``[UNPRINTABLE]``, so it holds none; but one past the recursion limit here may be made
-    where it is written, from fewer frames down, so it counts as holding one"""
+    where it is written, from fewer frames down, so it counts as holding one. A stderr line
+    writes a top-level ``str`` through an f-string, which calls its ``__format__``"""
     shown: list[External] = []
     token = _rendered.set(shown)
     try:
         _ = str(value) if written else repr(value)
+        if written and isinstance(value, str):
+            _ = format(value, "")
     except RecursionError:
         return True
     except Exception:  # noqa: BLE001 - an object's __str__ or __repr__ is user code
