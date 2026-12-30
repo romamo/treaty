@@ -12,8 +12,9 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
+import sys
 import typing
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import MISSING, dataclass, field
 from enum import Enum, Flag
 from typing import Any
@@ -133,37 +134,105 @@ def holds_external(value: object) -> bool:
 def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
     if isinstance(value, External):
         return True
-    if depth > 64 or not isinstance(value, (Mapping, list, tuple, set, frozenset)):
+    if depth > 64:
         return False
+    items: Iterable[object]
+    if isinstance(value, Mapping):
+        items = value.values()
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        items = value
+    elif _field_names(value):
+        # Written as str(...), its whole text past any depth limit, as a key is (#616); a
+        # dataclass class is not walked
+        return _key_holds_external(value)
+    else:
+        return False
+    # A container met again inside itself is not walked again (#595)
     inner = _entered(value, path)
     if inner is None:
         return False
-    if isinstance(value, Mapping):
-        return any(
-            _key_holds_external(k) or _holds_external(v, depth + 1, inner) for k, v in value.items()
-        )
-    return any(_holds_external(v, depth + 1, inner) for v in value)
+    if isinstance(value, Mapping) and any(_key_holds_external(k) for k in value):
+        return True
+    return any(_holds_external(v, depth + 1, inner) for v in items)
+
+
+_MAX_WALKED = 10_000
+"""The dataclasses and containers one walk of a key or a dataclass reads before it stops"""
 
 
 def _key_holds_external(key: object) -> bool:
-    """A mapping key holds a ``treaty.External`` at any depth: a JSON walk writes it as
-    ``str(key)``, its whole text, past any depth limit. Walked with a stack, not by
-    recursion, and each container once, so a deep or odd key ends the walk"""
-    stack = [key]
-    seen: set[int] = set()
+    """A mapping key or a dataclass holds a ``treaty.External`` at any depth: a JSON walk
+    writes it as ``str(...)``, its whole text, past any depth limit. Walked with a stack,
+    not by recursion, and each container once, so a deep or odd key ends the walk. A
+    dataclass's text is made by Python code, one frame or more per dataclass on the way
+    down, so none past the recursion limit is in it: a field read that makes a fresh
+    dataclass each time ends the walk there. Two such fields double the walk per level,
+    so past ``_MAX_WALKED`` dataclasses and containers nothing proves it holds no External,
+    and it counts as holding one"""
+    limit = sys.getrecursionlimit()
+    left = _MAX_WALKED
+    stack: list[tuple[object, int]] = [(key, 0)]
+    # Each walked item is kept, so no id is reused: a field's read may make a fresh one
+    seen: dict[int, object] = {}
     while stack:
-        item = stack.pop()
-        if isinstance(item, External):
-            return True
-        if not isinstance(item, (Mapping, list, tuple, set, frozenset)) or id(item) in seen:
+        item, nested = stack.pop()
+        if id(item) in seen:
             continue
-        seen.add(id(item))  # the key keeps each container alive, so no id is reused
-        if isinstance(item, Mapping):
-            stack.extend(item.keys())
-            stack.extend(item.values())
-        else:
-            stack.extend(item)
+        walked = False
+        try:
+            if isinstance(item, External):
+                return True
+            if isinstance(item, Mapping):
+                stack.extend((k, nested) for k in item.keys())
+                stack.extend((v, nested) for v in item.values())
+                walked = True
+            elif isinstance(item, (list, tuple, set, frozenset)):
+                stack.extend((v, nested) for v in item)
+                walked = True
+            if nested < limit and (names := _field_names(item)):
+                # A dataclass's text holds each field's repr (#616), a dict or list one's too
+                stack.extend((_field(item, name), nested + 1) for name in names)
+                walked = True
+        except Exception:  # noqa: BLE001 - a reached object's __class__ or __iter__ is user code
+            # Its text may not read what raised: a list's repr reads its items past __iter__.
+            # Nothing proves it holds no External, so it counts as holding one
+            return True
+        if walked:
+            # A user mapping or list in a field may yield a fresh container on each read,
+            # so a container counts as a dataclass does
+            left -= 1
+            if left < 0:
+                return True
+            seen[id(item)] = item
     return False
+
+
+def _field_names(value: object) -> tuple[str, ...]:
+    """A dataclass instance's field names, listed from its class, never the instance; none
+    for a dataclass class or any other value"""
+    if isinstance(value, type):
+        return ()
+    cls = type(value)
+    try:
+        if not dataclasses.is_dataclass(cls):
+            return ()
+        return tuple(f.name for f in dataclasses.fields(cls))
+    except Exception:  # noqa: BLE001 - a metaclass's __getattribute__ is user code
+        # Its text reads each field all the same: list them past the metaclass, a ClassVar
+        # or InitVar too, which can only refuse more
+        try:
+            return tuple(type.__getattribute__(cls, "__dataclass_fields__"))
+        except AttributeError:
+            return ()
+
+
+def _field(value: object, name: str) -> object:
+    """A dataclass field's value, or None when reading it raises: an init=False field
+    not yet set has no value, and a property or ``__getattribute__`` is user code (#621)"""
+    try:
+        return getattr(value, name)
+    except Exception:  # noqa: BLE001 - reading a field runs user code; it holds no External
+        return None
 
 
 def is_binary(value: object) -> bool:

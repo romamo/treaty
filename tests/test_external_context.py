@@ -7,7 +7,8 @@ import io
 import json
 import random
 import sys
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
 
 from conftest import spec_validator
 
@@ -15,6 +16,7 @@ from treaty import App, Ctx, Exit, External, Flag, NoArgs, ParseError
 from treaty._audit import audit
 from treaty._errors import CliExit
 from treaty._mcp import call_tool, tool_entries
+from treaty._out import Binary, holds_external
 from treaty._prompt import InputRequired
 
 BLOB = base64.b64encode(random.Random(7).randbytes(192)).decode()
@@ -266,3 +268,241 @@ def test_external_deep_in_a_context_key_is_invalid_exit_never_its_repr() -> None
     code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
     assert "External(" not in out.getvalue() and "secret" not in out.getvalue()
     assert code == 1 and json.loads(out.getvalue())["error"]["code"] == "INVALID_EXIT"
+
+
+@dataclass(frozen=True)
+class Holder:
+    token: object
+
+
+def test_external_inside_a_dataclass_in_a_context_is_invalid_exit_never_its_repr() -> None:
+    # #616: a dataclass instance was written as str(...), its External's repr and all
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: How, ctx: Ctx) -> dict[str, str]:
+        if args.how == "parse":
+            raise ParseError("bad", context={"v": Holder(External("secret"))})
+        if args.how == "nested":
+            raise ParseError("bad", context={"v": Holder(Holder([External("secret")]))})
+        if args.how == "arg":
+            raise Exit.ARG_ERROR("bad", context={"v": Holder(External("secret"))})
+        if args.how == "input":
+            context = {"v": Holder(External("secret"))}
+            raise InputRequired("NEEDS_ANSWER", "need", suggestion="pass --yes", context=context)
+        raise ParseError("bad", context={"v": Holder("plain")})
+
+    for how in ("parse", "nested", "arg", "input"):
+        out = io.StringIO()
+        code = app.run(["go", "--how", how], stdout=out, stderr=io.StringIO(), env={})
+        assert "External(" not in out.getvalue() and "secret" not in out.getvalue(), how
+        env = json.loads(out.getvalue())
+        assert code == 1 and env["error"]["code"] == "INVALID_EXIT", how
+        assert "treaty.External" in env["error"]["message"]
+    # A dataclass with no External in it is written as before
+    out = io.StringIO()
+    code = app.run(["go", "--how", "plain"], stdout=out, stderr=io.StringIO(), env={})
+    env = json.loads(out.getvalue())
+    assert code == 1 and env["error"]["context"] == {"v": "Holder(token='plain')"}
+
+
+def test_holds_external_walks_a_dataclass_instance_not_a_dataclass_class() -> None:
+    assert holds_external({"v": Holder({"k": (External("x"),)})})
+    assert not holds_external({"v": Holder("plain"), "b": Binary(b"\x00")})
+    assert not holds_external({"v": Holder, "e": External})
+    # A key is written as its whole text too, a dataclass key's fields and all
+    assert holds_external({Holder(External("x")): 1})
+    assert holds_external({("k", Holder(Holder(External("x")))): 1})
+    assert not holds_external({Holder("plain"): 1, Holder: 2})
+
+
+@dataclass(slots=True)
+class Lazy:
+    name: str
+    cache: object = field(init=False, repr=False)
+
+
+def test_a_dataclass_field_never_set_holds_no_external_and_does_not_crash() -> None:
+    # An init=False field not yet set has no value; str(...) skips it, so must the walk
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": Lazy("x")})
+
+    out = io.StringIO()
+    code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
+    env = json.loads(out.getvalue())
+    assert code == 1 and env["error"]["context"] == {"v": "Lazy(name='x')"}
+
+
+@dataclass
+class Guarded:
+    token: object = field(default=None, repr=False)
+
+    def __getattribute__(self, name: str) -> object:
+        if name == "token":
+            raise ValueError("sealed")
+        return object.__getattribute__(self, name)
+
+
+def test_a_dataclass_field_whose_read_raises_holds_no_external_and_does_not_crash() -> None:
+    # Reading a field runs user code; one that raises crashed run() with no envelope (#621)
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": Guarded()})
+
+    out = io.StringIO()
+    code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
+    env = json.loads(out.getvalue())
+    assert code == 1 and env["error"]["context"] == {"v": "Guarded()"}
+
+
+@dataclass(frozen=True)
+class HidesFields:
+    token: object = None
+
+    def __getattribute__(self, name: str) -> object:
+        if name == "__dataclass_fields__":
+            raise ValueError("sealed")
+        return object.__getattribute__(self, name)
+
+
+def test_a_dataclass_whose_instance_hides_its_fields_does_not_crash() -> None:
+    # The field list is read from the class, never through the instance's user code
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": HidesFields(), HidesFields(): 1})
+
+    out = io.StringIO()
+    code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
+    env = json.loads(out.getvalue())
+    assert code == 1 and env["error"]["context"]["v"] == "HidesFields(token=None)"
+    assert holds_external({"v": HidesFields(External("x"))})
+    assert holds_external({HidesFields(External("x")): 1})
+
+
+@dataclass
+class Listed(list[object]):
+    token: object = None
+
+
+def test_an_external_anywhere_in_a_dataclass_s_text_is_invalid_exit_never_its_repr() -> None:
+    # A dataclass is written as its whole text, past the walk's depth limit, as a key is
+    deep: object = External("secret")
+    for _ in range(70):
+        deep = [deep]
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": Holder(deep)})
+
+    out = io.StringIO()
+    code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
+    assert "External(" not in out.getvalue() and "secret" not in out.getvalue()
+    assert code == 1 and json.loads(out.getvalue())["error"]["code"] == "INVALID_EXIT"
+    # A list that is a dataclass is written by its fields inside another dataclass's text
+    assert holds_external({"v": Holder(Listed(External("x")))})
+    # One dataclass reached by many paths is walked once
+    shared: object = Holder("plain")
+    for _ in range(40):
+        shared = Holder([shared, shared])
+    assert not holds_external({"v": shared})
+
+
+@dataclass
+class Endless:
+    more: object = field(init=False)
+
+    def __getattr__(self, name: str) -> object:
+        return Endless()
+
+
+def test_a_dataclass_whose_field_read_makes_a_fresh_one_ends_the_walk() -> None:
+    # Its text recurses past the limit, so is unprintable; the walk stops there too
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": Endless()})
+
+    out = io.StringIO()
+    code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
+    env = json.loads(out.getvalue())
+    assert code == 1 and env["error"]["context"] == {"v": "[UNPRINTABLE]"}
+
+
+class Sealed(type):
+    def __getattribute__(cls, name: str) -> object:
+        if name == "__dataclass_fields__" and type.__getattribute__(cls, "__dict__").get("sealed"):
+            raise ValueError("sealed")
+        return super().__getattribute__(name)
+
+
+def test_a_dataclass_whose_class_hides_its_fields_does_not_crash() -> None:
+    # A metaclass's __getattribute__ is user code; one that raises crashed run()
+    @dataclass(frozen=True)
+    class Hidden(metaclass=Sealed):
+        token: object = None
+
+    Hidden.sealed = True  # type: ignore[attr-defined]
+    hidden = Hidden()
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": hidden, hidden: 1})
+
+    out = io.StringIO()
+    code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
+    env = json.loads(out.getvalue())
+    assert code == 1 and env["error"]["context"]["v"].endswith(".Hidden(token=None)")
+    # Its text reads each field all the same, so an External in one is still found
+    assert holds_external({"v": Hidden(External("x"))})
+    assert holds_external({Hidden(External("x")): 1})
+
+
+class Unlisted(Mapping[str, object]):
+    def __getitem__(self, key: str) -> object:
+        raise KeyError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        raise ValueError("sealed")
+
+    def __len__(self) -> int:
+        return 1
+
+
+class Classless:
+    @property  # type: ignore[misc]
+    def __class__(self) -> type:
+        raise ValueError("sealed")
+
+
+class Unwalked(list[object]):
+    def __iter__(self) -> Iterator[object]:
+        raise ValueError("sealed")
+
+
+def test_a_field_whose_value_raises_when_walked_is_invalid_exit_not_a_crash() -> None:
+    # A mapping's __iter__ and an object's __class__ are user code; one that raised in the
+    # walk crashed run() with no envelope. A list's repr reads its items past a raising
+    # __iter__, so such a value counts as holding an External
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": Holder(Unwalked([External("secret")]))})
+
+    out = io.StringIO()
+    code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
+    assert "External(" not in out.getvalue() and "secret" not in out.getvalue()
+    assert code == 1 and json.loads(out.getvalue())["error"]["code"] == "INVALID_EXIT"
+    assert holds_external({"v": Holder(Unlisted())})
+    assert holds_external({"v": Holder(Classless())})
+    assert holds_external({Holder(Classless()): 1})
