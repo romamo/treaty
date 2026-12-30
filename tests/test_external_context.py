@@ -329,3 +329,27 @@ def test_a_dataclass_field_never_set_holds_no_external_and_does_not_crash() -> N
     code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
     env = json.loads(out.getvalue())
     assert code == 1 and env["error"]["context"] == {"v": "Lazy(name='x')"}
+
+
+@dataclass
+class Guarded:
+    token: object = field(default=None, repr=False)
+
+    def __getattribute__(self, name: str) -> object:
+        if name == "token":
+            raise ValueError("sealed")
+        return object.__getattribute__(self, name)
+
+
+def test_a_dataclass_field_whose_read_raises_holds_no_external_and_does_not_crash() -> None:
+    # Reading a field runs user code; one that raises crashed run() with no envelope (#621)
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": Guarded()})
+
+    out = io.StringIO()
+    code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
+    env = json.loads(out.getvalue())
+    assert code == 1 and env["error"]["context"] == {"v": "Guarded()"}

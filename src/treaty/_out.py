@@ -142,9 +142,7 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
     if inner is None:
         return False
     if instance:
-        # An init=False field not yet set has no value, so it holds none
-        fields = dataclasses.fields(value)
-        items: Iterable[object] = (getattr(value, f.name, None) for f in fields)
+        items: Iterable[object] = (_field(value, f.name) for f in dataclasses.fields(value))
     elif isinstance(value, Mapping):
         if any(_key_holds_external(k) for k in value):
             return True
@@ -173,6 +171,15 @@ def _key_holds_external(key: object) -> bool:
         else:
             stack.extend(item)
     return False
+
+
+def _field(value: object, name: str) -> object:
+    """A dataclass field's value, or None when reading it raises: an init=False field
+    not yet set has no value, and a property or ``__getattribute__`` is user code (#621)"""
+    try:
+        return getattr(value, name)
+    except Exception:  # noqa: BLE001 - reading a field runs user code; it holds no External
+        return None
 
 
 def is_binary(value: object) -> bool:
