@@ -133,22 +133,25 @@ def holds_external(value: object) -> bool:
 def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
     if isinstance(value, External):
         return True
-    # A dataclass instance is written as str(...), which embeds a field's External repr
-    # (#616); a dataclass class is not walked
-    instance = dataclasses.is_dataclass(value) and not isinstance(value, type)
-    if depth > 64 or not (instance or isinstance(value, (Mapping, list, tuple, set, frozenset))):
+    if depth > 64:
         return False
+    items: Iterable[object]
+    if isinstance(value, Mapping):
+        items = value.values()
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        items = value
+    elif dataclasses.is_dataclass(value) and not isinstance(value, type):
+        # Written as str(...), which embeds a field's External repr (#616); a dataclass
+        # class is not walked
+        items = (_field(value, f.name) for f in dataclasses.fields(value))
+    else:
+        return False
+    # A container or dataclass met again inside itself is not walked again (#595)
     inner = _entered(value, path)
     if inner is None:
         return False
-    if instance:
-        items: Iterable[object] = (_field(value, f.name) for f in dataclasses.fields(value))
-    elif isinstance(value, Mapping):
-        if any(_key_holds_external(k) for k in value):
-            return True
-        items = value.values()
-    else:
-        items = value
+    if isinstance(value, Mapping) and any(_key_holds_external(k) for k in value):
+        return True
     return any(_holds_external(v, depth + 1, inner) for v in items)
 
 
