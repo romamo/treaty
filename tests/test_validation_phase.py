@@ -14,6 +14,10 @@ from treaty._audit import audit
 SIDE_EFFECTS: list[str] = []
 
 
+class Text(str):
+    """A ``str`` subclass: still text, so still a valid message"""
+
+
 @dataclass(frozen=True, slots=True)
 class Window:
     start: int = Flag(description="First hour")
@@ -50,6 +54,12 @@ def make_app() -> App:
             raise ParseError("note 'late' is refused", context={"flag": "note"})
         if args.note == "exit":
             raise Exit.ARG_ERROR("note 'exit' is refused", context={"flag": "note"})
+        if args.note == "number":
+            raise ParseError(123)  # type: ignore[arg-type]
+        if args.note == "exit-number":
+            raise Exit.ARG_ERROR(123)  # type: ignore[arg-type]
+        if args.note == "text":
+            raise ParseError(Text("note 'text' is refused"))
         return {"start": args.start, "end": args.end, "message": args.message}
 
     return app
@@ -87,6 +97,35 @@ def test_handler_exit_arg_error_is_validation_after_start() -> None:
     code, env = run(["book", "--start", "1", "--end", "2", "--note", "exit"])
     assert code == 1 and error_of(env)["code"] == "VALIDATION_AFTER_START"
     assert SIDE_EFFECTS == ["book"]
+
+
+@pytest.mark.parametrize(
+    ("note", "raised"), [("number", "ParseError"), ("exit-number", "ARG_ERROR")]
+)
+def test_a_handler_error_whose_message_is_not_text_is_invalid_exit(note: str, raised: str) -> None:
+    """#612: a non-text message is refused with one envelope, not a crash of treaty"""
+    out, err = io.StringIO(), io.StringIO()
+    code = make_app().run(
+        ["book", "--start", "1", "--end", "2", "--note", note],
+        stdin=io.StringIO(),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    lines = out.getvalue().splitlines()
+    assert len(lines) == 1 and "Traceback" not in err.getvalue()
+    error = error_of(json.loads(lines[0]))
+    assert code == 1 and error["code"] == "INVALID_EXIT" and error["phase"] == "execution"
+    assert raised in str(error["message"]) and "messages are text" in str(error["message"])
+    assert error["context"] == {"command": "book"}
+
+
+def test_a_handler_parse_error_with_a_str_subclass_message_is_validation_after_start() -> None:
+    code, env = run(["book", "--start", "1", "--end", "2", "--note", "text"])
+    error = error_of(env)
+    assert code == 1 and error["code"] == "VALIDATION_AFTER_START"
+    assert error["message"] == "Note 'text' is refused."
 
 
 # REQ-F-015: __post_init__ is the phase-1 cross-field check

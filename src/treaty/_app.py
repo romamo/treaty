@@ -5658,6 +5658,22 @@ class _Run:
         if misplaced is not None:
             return misplaced
         entry = self.app.exits.framework(FrameworkCode.GENERAL_ERROR)
+        # A handler may pass anything as the message; sentence() takes text only (#612)
+        if not isinstance(exc.message, str):
+            command = self.current
+            where = "" if command is None else f"Command {command.path} "
+            return self._envelope(
+                entry.code.value,
+                error=ErrorDetail(
+                    code="INVALID_EXIT",
+                    message=f"{where}raised a ParseError whose message is not text but "
+                    f"{type(exc.message).__qualname__}; messages are text",
+                    retryable=False,
+                    context={} if command is None else {"command": command.path.value},
+                    phase="execution",
+                ),
+                **kw,
+            )
         return self._envelope(
             entry.code.value,
             error=ErrorDetail(
@@ -7150,6 +7166,12 @@ class _Run:
                 message = (
                     f"Command {command.path} raised ARG_ERROR with treaty.External in its "
                     "context; an argument error is about the arguments, not outside content"
+                )
+                return self._broken(command, "INVALID_EXIT", message, started, meta)
+            if not isinstance(message, str):
+                message = (
+                    f"Command {command.path} raised ARG_ERROR whose message is not text but "
+                    f"{type(message).__qualname__}; messages are text"
                 )
                 return self._broken(command, "INVALID_EXIT", message, started, meta)
             rejected = ParseError(
