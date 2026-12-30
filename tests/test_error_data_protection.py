@@ -362,6 +362,65 @@ def test_a_value_shared_twice_in_exit_data_is_no_cycle_and_keeps_its_declaration
     assert env["data"] == {"one": masked, "two": {"again": masked}}
 
 
+def nested(levels: int, inner: object) -> object:
+    """``inner`` inside ``levels`` lists, no cycle"""
+    value = inner
+    for _ in range(levels):
+        value = [value]
+    return value
+
+
+def deep_app(levels: int) -> App:
+    app = App("deep", version="1.0.0")
+    app.exit_code("BAD", 80, description="Failed", retryable=False, side_effects="none")
+
+    @app.command("plain", description="Plain", danger_level="safe", exit_codes=["BAD"])
+    def plain(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise Exit.BAD("bad", data={"d": nested(levels, "x")})
+
+    @app.command("keyed", description="Keyed", danger_level="safe", exit_codes=["BAD"])
+    def keyed(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise Exit.BAD("bad", data={"k": Key("a", SECRET), "d": nested(levels, Key("b", SECRET))})
+
+    return app
+
+
+def test_exit_data_nested_past_the_output_depth_is_an_invalid_exit_not_a_crash() -> None:
+    # As a cycle in it is (#631): too deep to write has no JSON form (#639)
+    for name in ("plain", "keyed"):
+        for fmt in ("json", "plain"):
+            out, err = io.StringIO(), io.StringIO()
+            code = deep_app(5000).run(
+                [name, "--format", fmt],
+                stdin=io.StringIO(""),
+                stdout=out,
+                stderr=err,
+                env={},
+                isatty=False,
+            )
+            written = out.getvalue() + err.getvalue()
+            assert code == 1, (name, fmt, written)
+            assert "INVALID_EXIT" in written and "HANDLER_CRASHED" not in written, (name, fmt)
+            if fmt == "json":
+                lines = out.getvalue().splitlines()
+                assert len(lines) == 1, (name, lines)
+                env = json.loads(lines[0])
+                assert env["error"]["code"] == "INVALID_EXIT", (name, env["error"])
+                assert "nested more than" in env["error"]["message"], name
+                assert env["ok"] is False and env["data"] is None
+
+
+def test_exit_data_nested_a_reasonable_depth_is_written_with_its_declarations() -> None:
+    out = io.StringIO()
+    code = deep_app(50).run(
+        ["keyed"], stdin=io.StringIO(""), stdout=out, stderr=io.StringIO(), env={}, isatty=False
+    )
+    env = json.loads(out.getvalue().splitlines()[-1])
+    assert code == 80 and env["error"]["code"] == "BAD"
+    masked = {"id": "b", "material": MASKED}
+    assert env["data"] == {"k": {"id": "a", "material": MASKED}, "d": nested(50, masked)}
+
+
 def test_a_destructive_preview_refused_without_confirmation_masks_its_data() -> None:
     code, env = envelope(["delete"])
     assert code == 2 and env["error"]["code"] == "CONFIRMATION_REQUIRED"
