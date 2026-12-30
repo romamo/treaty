@@ -121,6 +121,7 @@ from ._envelope import (
     WarningDetail,
     absorb_meta,
     added_meta,
+    class_reads,
     clean,
     json_safe,
     open_escape,
@@ -7399,9 +7400,17 @@ class _Run:
                     stable=self.stable,
                 )
             # treaty.External marks a value from outside the tool; _protected masks and tags
-            outside = frozenset(k for k, v in exc.context.items() if isinstance(v, External))
-            plain = {k: v.value if isinstance(v, External) else v for k, v in exc.context.items()}
-            context = redacted(to_jsonable(plain, self.app.scalars, base=self.cwd), redact)
+            # A value whose __class__ read raises is no External; to_jsonable writes its
+            # placeholder (#651)
+            outside = frozenset(
+                k for k, v in exc.context.items() if class_reads(v) and isinstance(v, External)
+            )
+            plain = {
+                k: v.value if k in outside and isinstance(v, External) else v
+                for k, v in exc.context.items()
+            }
+            jsonable = to_jsonable(plain, self.app.scalars, base=self.cwd, context=True)
+            context = redacted(jsonable, redact)
         except SchemaError as err:
             message = f"Command {command.path} raised {exc.name} with {err}"
             return self._broken(command, "INVALID_EXIT", message, started, meta)

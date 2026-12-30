@@ -29,6 +29,7 @@ from enum import Enum, Flag
 from pathlib import Path
 from typing import Any
 
+from ._envelope import UNPRINTABLE, class_reads
 from ._errors import RegistrationError, SchemaError
 from ._flags import FLAG_META
 from ._out import Binary, External, out_spec, union_of
@@ -428,12 +429,16 @@ MAX_OUTPUT_DEPTH = 400
 is refused whole, before any of it is written, rather than failing part way through"""
 
 
-def to_jsonable(value: object, scalars: ScalarRegistry, *, base: Path) -> object:
+def to_jsonable(
+    value: object, scalars: ScalarRegistry, *, base: Path, context: bool = False
+) -> object:
     """Convert handler output into plain JSON types; fails on anything else. A relative
     ``Path`` is joined to ``base``, the run's working directory (REQ-F-040). A value that
     holds itself, or nests deeper than ``MAX_OUTPUT_DEPTH``, has no JSON form. The
-    ``SchemaError`` raised carries in ``at`` the keys and indexes of the part that failed."""
-    return _Jsonable(scalars, base).value(value, 0)
+    ``SchemaError`` raised carries in ``at`` the keys and indexes of the part that failed.
+    With ``context``, an error's context: a value whose type can't be read, its
+    ``__getattribute__`` raising, is written as ``[UNPRINTABLE]`` (#651)"""
+    return _Jsonable(scalars, base, context=context).value(value, 0)
 
 
 _PLAIN_KEY = re.compile(r"[^.\[\]\"\s]+")
@@ -458,13 +463,18 @@ def value_path(at: Sequence[str | int]) -> str | None:
 
 
 class _Jsonable:
-    def __init__(self, scalars: ScalarRegistry, base: Path) -> None:
+    def __init__(self, scalars: ScalarRegistry, base: Path, *, context: bool) -> None:
         self.scalars = scalars
         self.base = base
+        self.context = context
+        """Converting an error's context, where an unreadable value has a placeholder"""
         self.open: set[int] = set()
         """The containers being converted, by id, from the root down to the current one"""
 
     def value(self, value: object, depth: int) -> object:
+        # isinstance reads __class__ through the value's __getattribute__, user code (D-2)
+        if self.context and not class_reads(value):
+            return UNPRINTABLE
         scalars = self.scalars
         # A registered scalar first: a str or int subclass has its own serialize=
         if (spec := scalars.for_value(value)) is not None:
