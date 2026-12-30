@@ -42,22 +42,26 @@ def class_reads(value: object) -> bool:
     return True
 
 
-def json_safe(value: object) -> object:
+def json_safe(value: object, *, keep_keys: bool = False) -> object:
     """Error context is diagnostic and holds whatever a parser or handler put there:
     rejected input (NaN, an int too long for ``str()``, deep nesting) or objects such
     as a Decimal or Path. Everything becomes JSON; unknown objects become their text,
     ``[UNPRINTABLE]`` when their ``__str__`` raises, a second such key ``[UNPRINTABLE]#2``.
-    A container met again inside itself becomes ``[CYCLE]`` there (#583)"""
+    A container met again inside itself becomes ``[CYCLE]`` there (#583). With
+    ``keep_keys``, a mapping key json.dumps spells itself (``True``, ``None``, ``1.5``)
+    stays as it is, so a terminal still prints it as JSON spells it (#606)"""
     # Imported here, not at the top: _redact imports this module, so a top-level import
     # would be circular. The cycle marker and the path step are #581's, not a second copy
     from ._redact import CYCLE, _entered
 
-    def key(k: object) -> str:
+    def key(k: object) -> object:
         if not class_reads(k):
             return UNPRINTABLE
         # An int key too long for str() is spelled as such a value is (#629)
         if isinstance(k, int) and k.bit_length() > 1000:
             return f"an integer of {k.bit_length()} bits"
+        if keep_keys and (k is None or isinstance(k, (bool, int, float))):
+            return k
         return printed(k)
 
     def safe(value: object, depth: int, path: frozenset[int]) -> object:
@@ -81,10 +85,13 @@ def json_safe(value: object) -> object:
         if inner is None:
             return CYCLE
         if isinstance(value, Mapping):
-            shown: dict[str, object] = {}
+            shown: dict[object, object] = {}
             placed: set[str] = set()  # the keys a placeholder took, which no later key overwrites
             for k, v in value.items():
                 text = key(k)
+                if not isinstance(text, str):  # a key keep_keys kept
+                    shown[text] = safe(v, depth + 1, inner)
+                    continue
                 spelled = unique(text, shown) if text == UNPRINTABLE or text in placed else text
                 if text == UNPRINTABLE:
                     placed.add(spelled)

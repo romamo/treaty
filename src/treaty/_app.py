@@ -5753,8 +5753,10 @@ class _Run:
         message, context = exc.message, exc.context
         if redact is not None:  # after the check above: the redactor takes text only
             message = redact(message)
-            # json_safe bounds the depth the redaction walks, as the envelope's own does
-            context = cast(dict[str, object], redacted(json_safe(context), redact))
+            # json_safe bounds the depth the redaction walks, as the envelope's own does;
+            # keep_keys leaves a True or None key for the terminal to spell as JSON does
+            safe = json_safe(context, keep_keys=True)
+            context = cast(dict[str, object], redacted(safe, redact))
         return self._envelope(
             entry.code.value,
             error=ErrorDetail(
