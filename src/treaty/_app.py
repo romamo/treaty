@@ -142,6 +142,7 @@ from ._errors import (
     SchemaError,
     UserCodeError,
 )
+from ._errors import user_code as user_call
 from ._exit import ExitCodeEntry, ExitCodeRegistry, FrameworkCode, RetryStrategy, SideEffects
 from ._fix import command_problem, fix_problem
 from ._flags import Arg, FieldInfo, Flag
@@ -4897,11 +4898,15 @@ class _Run:
                 if f.secret or not f.spec.audit:
                     parameters[f.name] = REDACTED if f.secret else OMITTED
                     continue
+                convert = functools.partial(
+                    to_jsonable, getattr(args, f.name), self.app.scalars, base=self.cwd
+                )
                 try:
-                    value = to_jsonable(getattr(args, f.name), self.app.scalars, base=self.cwd)
-                except SchemaError:
-                    # One that holds itself, or a NaN, has no JSON form: the line is
-                    # still written (#666)
+                    # A registered scalar's serialize= is user code (#668)
+                    value = user_call(convert)
+                except UserCodeError:
+                    # One that holds itself, or a NaN, has no JSON form, and a serialize=
+                    # that raises gives none: the line is still written (#666, #668)
                     parameters[f.name] = UNPRINTABLE
                     continue
                 parameters[f.name] = scrub(f.name, value, redact)
