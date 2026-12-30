@@ -125,7 +125,8 @@ class External:
 def holds_external(value: object) -> bool:
     """``value`` is, or holds at any depth a JSON walk reaches, a ``treaty.External``:
     where nothing masks and tags it, its text would reach the agent as ``External(...)``.
-    A container met again inside itself is not walked again (#595)"""
+    A container met again inside itself is not walked again (#595). A mapping's keys
+    count too: a JSON walk writes each key as its text (#611)"""
     return _holds_external(value, 0, frozenset())
 
 
@@ -137,8 +138,32 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
     inner = _entered(value, path)
     if inner is None:
         return False
-    items = value.values() if isinstance(value, Mapping) else value
-    return any(_holds_external(v, depth + 1, inner) for v in items)
+    if isinstance(value, Mapping):
+        return any(
+            _key_holds_external(k) or _holds_external(v, depth + 1, inner) for k, v in value.items()
+        )
+    return any(_holds_external(v, depth + 1, inner) for v in value)
+
+
+def _key_holds_external(key: object) -> bool:
+    """A mapping key holds a ``treaty.External`` at any depth: a JSON walk writes it as
+    ``str(key)``, its whole text, past any depth limit. Walked with a stack, not by
+    recursion, and each container once, so a deep or odd key ends the walk"""
+    stack = [key]
+    seen: set[int] = set()
+    while stack:
+        item = stack.pop()
+        if isinstance(item, External):
+            return True
+        if not isinstance(item, (Mapping, list, tuple, set, frozenset)) or id(item) in seen:
+            continue
+        seen.add(id(item))  # the key keeps each container alive, so no id is reused
+        if isinstance(item, Mapping):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        else:
+            stack.extend(item)
+    return False
 
 
 def is_binary(value: object) -> bool:
