@@ -18,6 +18,11 @@ from treaty import App, Ctx, External, ParseError
 class NoArgs:
     pass
 
+@dataclass
+class Node:
+    a: object = None
+    b: object = None
+
 app = App("probe", version="1.0.0")
 
 @app.command("fail", description="Fail", danger_level="safe", exit_codes=())
@@ -25,6 +30,14 @@ def fail(args: NoArgs, ctx: Ctx) -> dict[str, bool]:
     loop = []
     loop += [loop, loop]
     context = {"loop": loop}
+    if sys.argv[1] == "node-list":
+        node = Node()
+        node.a = [node, node]
+        context = {"loop": node}
+    if sys.argv[1] == "node-self":
+        node = Node()
+        node.a = node.b = node
+        context = {"loop": node}
     if sys.argv[1] == "external":
         context["output"] = [External("child output")]
     raise ParseError("bad", context=context)
@@ -59,6 +72,13 @@ def test_an_external_after_a_cycle_in_a_handler_parse_error_context_is_still_fou
     error = _error("external")
     assert error["code"] == "INVALID_EXIT"
     assert "treaty.External" in str(error["message"])
+
+
+def test_a_dataclass_holding_itself_twice_in_a_handler_parse_error_writes_the_envelope() -> None:
+    # #616 walks a dataclass's fields; a cycle through one is cut as a container's is
+    for case in ("node-list", "node-self"):
+        error = _error(case)
+        assert error["code"] == "VALIDATION_AFTER_START", case
 
 
 def test_holds_external_finds_one_inside_a_cyclic_container_or_a_shared_one() -> None:
