@@ -10,7 +10,7 @@ import sys
 from collections import deque
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import Enum, StrEnum
 from types import SimpleNamespace
 
 from conftest import spec_validator
@@ -656,3 +656,35 @@ def test_a_text_past_the_recursion_limit_where_it_is_checked_holds_an_external()
     for _ in range(sys.getrecursionlimit()):
         value = Wrapped(value)
     assert holds_external({"v": value})
+
+
+class Spoken(str):
+    def __str__(self) -> str:
+        return repr(External("secret"))
+
+
+class Said(StrEnum):
+    TOKEN = "token"
+
+    def __str__(self) -> str:
+        return repr(External("secret"))
+
+
+def test_a_text_subclass_written_by_its_own_str_on_a_stderr_line_is_invalid_exit() -> None:
+    # A stderr line writes a context value of a str subclass, or of a StrEnum,
+    # through an f-string, which calls its own __str__: External(value='secret') printed
+    app = App("runner", version="1.0.0")
+    values: dict[str, object] = {"sub": Spoken("x"), "enum": Said.TOKEN}
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: How, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": values[args.how]})
+
+    for how in values:
+        plain = io.StringIO()
+        argv = ["go", "--how", how, "--format", "plain"]
+        code = app.run(argv, stdout=plain, stderr=plain, env={})
+        assert "External(" not in plain.getvalue() and "secret" not in plain.getvalue(), how
+        assert code == 1 and "INVALID_EXIT" in plain.getvalue(), how
+    # A str subclass that writes its own text holds none
+    assert not holds_external({"v": type("Plain", (str,), {})("x")})
