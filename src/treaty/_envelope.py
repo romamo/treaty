@@ -60,7 +60,8 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
         # An int key too long for str() is spelled as such a value is (#629)
         if isinstance(k, int) and k.bit_length() > 1000:
             return f"an integer of {k.bit_length()} bits"
-        if keep_keys and (k is None or isinstance(k, (bool, int, float))):
+        # Only the exact types: a subclass's own __str__ may raise, which printed() catches
+        if keep_keys and (k is None or type(k) in (bool, int, float)):
             return k
         return printed(k)
 

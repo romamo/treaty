@@ -106,3 +106,33 @@ def test_external_in_the_context_is_still_refused(command: str) -> None:
     code, out, _ = run([command, "--external"])
     assert code == 1
     assert json.loads(out.splitlines()[-1])["error"]["code"] == "INVALID_EXIT"
+
+
+class UnprintableInt(int):
+    def __str__(self) -> str:
+        raise ValueError("no text")
+
+    __repr__ = __str__
+
+
+class UnprintableFloat(float):
+    def __str__(self) -> str:
+        raise ValueError("no text")
+
+    __repr__ = __str__
+
+
+@pytest.mark.parametrize("key", [UnprintableInt(3), UnprintableFloat(3.5)], ids=["int", "float"])
+def test_a_number_key_whose_str_raises_is_unprintable(key: object) -> None:
+    app = App("probe", version="1.0.0")
+
+    @app.command("fail", description="Fail", danger_level="safe", exit_codes=())
+    def fail(args: TokenArgs, ctx: Ctx) -> dict[str, bool]:
+        raise ParseError("bad", context={key: 1})  # type: ignore[dict-item]
+
+    out = io.StringIO()
+    code = app.run(["fail"], stdin=io.StringIO(), stdout=out, stderr=io.StringIO(), env={})
+    assert code == 1
+    error = json.loads(out.getvalue().splitlines()[-1])["error"]
+    assert error["code"] == "VALIDATION_AFTER_START"
+    assert error["context"] == {"[UNPRINTABLE]": 1}
