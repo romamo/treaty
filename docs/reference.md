@@ -156,9 +156,10 @@ run, and the run answers `TIMEOUT`. Tasks the handler started but did not await 
 cancelled and reported in an `UNAWAITED_TASKS` warning. A coroutine a handler, `def` or
 `async def`, called and never awaited is an `UNAWAITED_COROUTINE` warning naming it, when
 Python frees it during the handler call, as for a bare `deploy()` or one held in a local;
-Python's own `RuntimeWarning` is still written. One kept alive past the return, or one
-Python does not warn about (an `ignore` filter, or a repeat at the same line in a
-long-lived process), is not reported. An async resource needs an async
+Python's own `RuntimeWarning` is still written. One kept alive past the return, one the
+garbage collector frees (such as one in a reference cycle, which is reported in no run,
+not in the run that happens to be collecting), or one Python does not warn about (an
+`ignore` filter, or a repeat at the same line in a long-lived process), is not reported. An async resource needs an async
 handler, and a sync resource cannot depend on one. `ctx.http`, `ctx.run`, and `ctx.lock`
 block, so an async handler calls its own async clients instead. A streaming handler may
 be an async generator (see Streaming). `cleanup=`, `cursor_check=`, and other hooks stay
