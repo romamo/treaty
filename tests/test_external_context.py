@@ -7,6 +7,7 @@ import io
 import json
 import random
 import sys
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 
 from conftest import spec_validator
@@ -464,3 +465,44 @@ def test_a_dataclass_whose_class_hides_its_fields_does_not_crash() -> None:
     # Its text reads each field all the same, so an External in one is still found
     assert holds_external({"v": Hidden(External("x"))})
     assert holds_external({Hidden(External("x")): 1})
+
+
+class Unlisted(Mapping[str, object]):
+    def __getitem__(self, key: str) -> object:
+        raise KeyError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        raise ValueError("sealed")
+
+    def __len__(self) -> int:
+        return 1
+
+
+class Classless:
+    @property  # type: ignore[misc]
+    def __class__(self) -> type:
+        raise ValueError("sealed")
+
+
+class Unwalked(list[object]):
+    def __iter__(self) -> Iterator[object]:
+        raise ValueError("sealed")
+
+
+def test_a_field_whose_value_raises_when_walked_is_invalid_exit_not_a_crash() -> None:
+    # A mapping's __iter__ and an object's __class__ are user code; one that raised in the
+    # walk crashed run() with no envelope. A list's repr reads its items past a raising
+    # __iter__, so such a value counts as holding an External
+    app = App("runner", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise ParseError("bad", context={"v": Holder(Unwalked([External("secret")]))})
+
+    out = io.StringIO()
+    code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
+    assert "External(" not in out.getvalue() and "secret" not in out.getvalue()
+    assert code == 1 and json.loads(out.getvalue())["error"]["code"] == "INVALID_EXIT"
+    assert holds_external({"v": Holder(Unlisted())})
+    assert holds_external({"v": Holder(Classless())})
+    assert holds_external({Holder(Classless()): 1})

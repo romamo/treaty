@@ -176,22 +176,27 @@ def _key_holds_external(key: object) -> bool:
     seen: dict[int, object] = {}
     while stack:
         item, nested = stack.pop()
-        if isinstance(item, External):
-            return True
         if id(item) in seen:
             continue
         walked = False
-        if isinstance(item, Mapping):
-            stack.extend((k, nested) for k in item.keys())
-            stack.extend((v, nested) for v in item.values())
-            walked = True
-        elif isinstance(item, (list, tuple, set, frozenset)):
-            stack.extend((v, nested) for v in item)
-            walked = True
-        if nested < limit and (names := _field_names(item)):
-            # A dataclass's text holds each field's repr (#616), a dict or list one's too
-            stack.extend((_field(item, name), nested + 1) for name in names)
-            walked = True
+        try:
+            if isinstance(item, External):
+                return True
+            if isinstance(item, Mapping):
+                stack.extend((k, nested) for k in item.keys())
+                stack.extend((v, nested) for v in item.values())
+                walked = True
+            elif isinstance(item, (list, tuple, set, frozenset)):
+                stack.extend((v, nested) for v in item)
+                walked = True
+            if nested < limit and (names := _field_names(item)):
+                # A dataclass's text holds each field's repr (#616), a dict or list one's too
+                stack.extend((_field(item, name), nested + 1) for name in names)
+                walked = True
+        except Exception:  # noqa: BLE001 - a reached object's __class__ or __iter__ is user code
+            # Its text may not read what raised: a list's repr reads its items past __iter__.
+            # Nothing proves it holds no External, so it counts as holding one
+            return True
         if walked:
             # A user mapping or list in a field may yield a fresh container on each read,
             # so a container counts as a dataclass does
