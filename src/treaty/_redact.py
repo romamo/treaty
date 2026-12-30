@@ -127,6 +127,8 @@ def _redacted(value: object, redact: Callable[[str], str], path: frozenset[int])
     old = _items(value)
     if old is None:
         return REDACTED
+    if _field_names(value):  # rebuilt by _make in storage order, as _scrub reads it (#602)
+        old = list(tuple.__iter__(value))
     return _tuple(value, old, [_redacted(v, redact, inner) for v in old])
 
 
@@ -311,6 +313,8 @@ def _scrub(key: str, value: object, redact: Callable[[str], str], path: frozense
     if old is None:
         return REDACTED
     names = _field_names(value)
+    if names:  # named in storage order, whatever order its own __iter__ yields (#602)
+        old = list(tuple.__iter__(value))
     return _tuple(
         value,
         old,
