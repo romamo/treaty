@@ -204,8 +204,7 @@ def _key_holds_external(key: object) -> bool:
 
 def _field_names(value: object) -> tuple[str, ...]:
     """A dataclass instance's field names, listed from its class, never the instance; none
-    for a dataclass class or any other value, nor when the class's metaclass raises on the
-    lookup"""
+    for a dataclass class or any other value"""
     if isinstance(value, type):
         return ()
     cls = type(value)
@@ -214,7 +213,12 @@ def _field_names(value: object) -> tuple[str, ...]:
             return ()
         return tuple(f.name for f in dataclasses.fields(cls))
     except Exception:  # noqa: BLE001 - a metaclass's __getattribute__ is user code
-        return ()
+        # Its text reads each field all the same: list them past the metaclass, a ClassVar
+        # or InitVar too, which can only refuse more
+        try:
+            return tuple(type.__getattribute__(cls, "__dataclass_fields__"))
+        except AttributeError:
+            return ()
 
 
 def _field(value: object, name: str) -> object:

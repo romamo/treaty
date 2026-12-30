@@ -461,3 +461,6 @@ def test_a_dataclass_whose_class_hides_its_fields_does_not_crash() -> None:
     code = app.run(["go"], stdout=out, stderr=io.StringIO(), env={})
     env = json.loads(out.getvalue())
     assert code == 1 and env["error"]["context"]["v"].endswith(".Hidden(token=None)")
+    # Its text reads each field all the same, so an External in one is still found
+    assert holds_external({"v": Hidden(External("x"))})
+    assert holds_external({Hidden(External("x")): 1})
