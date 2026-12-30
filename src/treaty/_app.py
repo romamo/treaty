@@ -112,6 +112,7 @@ from ._envelope import (
     _MAX_DEPTH,
     ENVELOPE_SCHEMA_VERSION,
     RETRY_SUGGESTION,
+    UNPRINTABLE,
     Envelope,
     ErrorDetail,
     Meta,
@@ -4896,7 +4897,13 @@ class _Run:
                 if f.secret or not f.spec.audit:
                     parameters[f.name] = REDACTED if f.secret else OMITTED
                     continue
-                value = to_jsonable(getattr(args, f.name), self.app.scalars, base=self.cwd)
+                try:
+                    value = to_jsonable(getattr(args, f.name), self.app.scalars, base=self.cwd)
+                except SchemaError:
+                    # One that holds itself, or a NaN, has no JSON form: the line is
+                    # still written (#666)
+                    parameters[f.name] = UNPRINTABLE
+                    continue
                 parameters[f.name] = scrub(f.name, value, redact)
         if self.provided_call is not None:
             # A provided tool's arguments are plain JSON: redacted by name, as an
