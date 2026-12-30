@@ -412,3 +412,19 @@ def test_a_namedtuple_whose_iter_raises_is_redacted_whole() -> None:
     assert scrub_fields({"p": SealedPair("plain", 1)}) == {"p": "[REDACTED]"}
     shown = scrub_fields({"p": Pair("hunter2", 1)})
     assert shown == {"p": Pair("[REDACTED]", 1)} and type(shown["p"]) is Pair
+
+
+class Swapped(Pair):
+    """A namedtuple whose ``__iter__`` yields its items in another order than its fields"""
+
+    def __iter__(self) -> Iterator[object]:
+        return iter((self[1], self[0]))
+
+
+def test_a_namedtuple_reordering_its_iter_keeps_each_value_under_its_field() -> None:
+    # Its items are named in storage order, not its own __iter__'s, so the value stored
+    # under token is the one hidden and n keeps its own (#602); tuple equality reads storage
+    shown = scrub_fields({"p": Swapped("hunter2", 1)})["p"]
+    assert type(shown) is Swapped and shown == ("[REDACTED]", 1)
+    shown = redacted(Swapped(WORD, 1), redact)
+    assert type(shown) is Swapped and shown == ("[REDACTED]", 1)
