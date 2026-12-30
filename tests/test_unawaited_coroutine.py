@@ -213,13 +213,19 @@ def test_a_coroutine_the_garbage_collector_frees_is_reported_in_no_run() -> None
         own()
         return {}
 
+    def entries() -> int:
+        return len([c for c in gc.callbacks if c.__module__.startswith("treaty")])
+
+    # An earlier test's run a timeout abandoned may still be in its handler on this
+    # worker, keeping the entry on: these runs only must leave none of their own
+    already = entries()
     before = warnings.showwarning
     assert app.call("leave", {}).to_json()["warnings"] == []
     envelope = app.call("collect", {}).to_json()
     assert envelope["ok"] is True
     assert unawaited(envelope) == [[own.__qualname__]]
     assert warnings.showwarning is before
-    assert not [c for c in gc.callbacks if c.__module__.startswith("treaty")]
+    assert entries() <= already
 
 
 def test_a_collection_the_last_run_left_during_does_not_mute_its_thread() -> None:
