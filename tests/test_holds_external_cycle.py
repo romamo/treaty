@@ -11,6 +11,7 @@ from treaty._out import holds_external
 
 PROBE = """
 import io, sys
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from treaty import App, Ctx, External, ParseError
 
@@ -31,6 +32,16 @@ class Fork:
     def __getattr__(self, name):
         return Fork()
 
+class Fresh(Mapping):
+    def __getitem__(self, key):
+        return Fresh()
+
+    def __iter__(self):
+        yield "k"
+
+    def __len__(self):
+        return 1
+
 app = App("probe", version="1.0.0")
 
 @app.command("fail", description="Fail", danger_level="safe", exit_codes=())
@@ -48,6 +59,8 @@ def fail(args: NoArgs, ctx: Ctx) -> dict[str, bool]:
         context = {"loop": node}
     if sys.argv[1] == "fork":
         context = {"loop": Fork()}
+    if sys.argv[1] == "fresh":
+        context = {"loop": Node(Fresh())}
     if sys.argv[1] == "external":
         context["output"] = [External("child output")]
     raise ParseError("bad", context=context)
@@ -95,6 +108,13 @@ def test_a_dataclass_whose_two_field_reads_each_make_a_fresh_one_writes_the_enve
     # Each read doubles the walk per level up to the recursion limit, though its text fails
     # at once; past a fixed number of field reads nothing proves it holds no External
     error = _error("fork")
+    assert error["code"] == "INVALID_EXIT"
+
+
+def test_a_dataclass_holding_a_mapping_whose_reads_make_fresh_ones_writes_the_envelope() -> None:
+    # Each read of the mapping in the field makes a fresh mapping, so no id repeats and
+    # the walk never ended; a container counts against the walk's limit as a dataclass does
+    error = _error("fresh")
     assert error["code"] == "INVALID_EXIT"
 
 

@@ -156,8 +156,8 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
     return any(_holds_external(v, depth + 1, inner) for v in items)
 
 
-_MAX_DATACLASSES = 10_000
-"""The dataclasses one walk of a key or a dataclass reads the fields of before it stops"""
+_MAX_WALKED = 10_000
+"""The dataclasses and containers one walk of a key or a dataclass reads before it stops"""
 
 
 def _key_holds_external(key: object) -> bool:
@@ -167,10 +167,10 @@ def _key_holds_external(key: object) -> bool:
     dataclass's text is made by Python code, one frame or more per dataclass on the way
     down, so none past the recursion limit is in it: a field read that makes a fresh
     dataclass each time ends the walk there. Two such fields double the walk per level,
-    so past ``_MAX_DATACLASSES`` dataclasses nothing proves it holds no External, and it
-    counts as holding one"""
+    so past ``_MAX_WALKED`` dataclasses and containers nothing proves it holds no External,
+    and it counts as holding one"""
     limit = sys.getrecursionlimit()
-    left = _MAX_DATACLASSES
+    left = _MAX_WALKED
     stack: list[tuple[object, int]] = [(key, 0)]
     # Each walked item is kept, so no id is reused: a field's read may make a fresh one
     seen: dict[int, object] = {}
@@ -189,13 +189,15 @@ def _key_holds_external(key: object) -> bool:
             stack.extend((v, nested) for v in item)
             walked = True
         if nested < limit and (names := _field_names(item)):
-            left -= 1
-            if left < 0:
-                return True
             # A dataclass's text holds each field's repr (#616), a dict or list one's too
             stack.extend((_field(item, name), nested + 1) for name in names)
             walked = True
         if walked:
+            # A user mapping or list in a field may yield a fresh container on each read,
+            # so a container counts as a dataclass does
+            left -= 1
+            if left < 0:
+                return True
             seen[id(item)] = item
     return False
 
