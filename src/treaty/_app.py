@@ -5733,11 +5733,6 @@ class _Run:
         misplaced = self._misplaced_external("a ParseError", exc.context, kw)
         if misplaced is not None:
             return misplaced
-        message, context = exc.message, exc.context
-        if redact is not None:
-            message = redact(message)
-            # json_safe bounds the depth the redaction walks, as the envelope's own does
-            context = cast(dict[str, object], redacted(json_safe(context), redact))
         entry = self.app.exits.framework(FrameworkCode.GENERAL_ERROR)
         # A handler may pass anything as the message; sentence() takes text only (#612)
         if not isinstance(exc.message, str):
@@ -5755,6 +5750,11 @@ class _Run:
                 ),
                 **kw,
             )
+        message, context = exc.message, exc.context
+        if redact is not None:  # after the check above: the redactor takes text only
+            message = redact(message)
+            # json_safe bounds the depth the redaction walks, as the envelope's own does
+            context = cast(dict[str, object], redacted(json_safe(context), redact))
         return self._envelope(
             entry.code.value,
             error=ErrorDetail(
