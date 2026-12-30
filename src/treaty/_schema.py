@@ -547,7 +547,8 @@ class _Jsonable:
         if isinstance(value, dict):
             out: dict[str, object] = {}
             for k, v in value.items():
-                if not isinstance(k, str):
+                # In a context, a key whose __class__ read raises is no str either (#651)
+                if (self.context and not class_reads(k)) or not isinstance(k, str):
                     raise SchemaError(f"dict keys must be str, got {type(k).__name__}")
                 try:
                     out[k] = self.value(v, depth)
