@@ -23,7 +23,8 @@ class Early:
     n: int = Flag(default=0, description="N")
 
     def __post_init__(self) -> None:
-        raise ParseError("early", context={"v": Boom(), Boom(): [Boom()]})
+        # A value only: a key that can't be read was already refused before #642
+        raise ParseError("early", context={"v": Boom()})
 
 
 def boom_app() -> App:
