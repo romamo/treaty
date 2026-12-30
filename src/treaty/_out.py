@@ -160,9 +160,9 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
             # json_safe writes a member's value (#644)
             return True
         if isinstance(value, (str, int, float, Enum)):
-            # A stderr line writes an Enum member, or a number of a subclass, by its text,
-            # which its own __str__ may make (#644); a str is written as itself
-            return not isinstance(value, str) and _text_holds_external(value)
+            # A stderr line writes an Enum member, or a str or number of a subclass, by its
+            # text, which its own __str__ may make (#644)
+            return _text_holds_external(value)
         if isinstance(value, Mapping):
             items = value.values()
         elif isinstance(value, (list, tuple, set, frozenset)):
