@@ -189,3 +189,11 @@ entry that supersedes it, never by editing an old one.
 - Applies to: .github/workflows/*, CI, the rc lane
 - Enforced by: .github/workflows/ci.yml, skip-macos
 - Supersedes: D-4
+
+## D-23: treaty may register one gc.callbacks entry in the showwarning hook's window
+
+- Decided: 2026-12-30, in romamo/treaty#555
+- Rule: Refines D-21: while at least one run is inside its handler call, treaty may also append one callback to the documented gc.callbacks list, added when the first run enters and removed when the last leaves, under the same lock as the warnings.showwarning hook. It marks the collecting thread while a garbage collection pass runs, and the hook notes no never-awaited coroutine on a thread so marked, so a coroutine freed by the garbage collector is reported as UNAWAITED_COROUTINE in no run; every warning is still passed on to the previous hook. It replaces no attribute, and it is the one registration besides the showwarning hook; no other global is replaced or registered at runtime, in src or tests
+- Why: The showwarning hook gets the warning's text, file and line but not the coroutine, so it can't tell which run created it; a coroutine run A left in a reference cycle is freed whenever the next collection runs, which may be inside run B's handler, and B's envelope then named a coroutine its handler never called. Marking collection passes keeps every run's envelope true, at the cost, already listed in docs/reference.md, that a coroutine in a reference cycle is caught in no run
+- Applies to: src/treaty/_unawaited.py, gc.callbacks, warnings.showwarning, UNAWAITED_COROUTINE, REQ-F-049, monkeypatching
+- Enforced by: review; tests/test_unawaited_coroutine.py
