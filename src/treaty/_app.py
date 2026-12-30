@@ -3984,6 +3984,16 @@ def _fallback_context(
     return cast(dict[str, object], redacted(scrubbed, redact))
 
 
+def _fallback_holds_external(context: Mapping[str, object]) -> bool:
+    """An ``exec_fallback`` refusal's context holds ``treaty.External``, which its scrub
+    would write as its text (#638). A value whose walk raises is no proof of one: the
+    scrub writes such a value as ``[REDACTED]`` whole (#578)"""
+    try:
+        return holds_external(context)
+    except Exception:  # noqa: BLE001 - a context value's __iter__ is user code
+        return False
+
+
 def _named_secrets(value: object) -> list[object]:
     """The scalar values under a credential name, at any depth. Walked with a stack, not
     recursion: a line may nest as deep as ``json.loads`` accepts (#588), and no depth may
@@ -7544,6 +7554,14 @@ class _Run:
             # a cancellation cancels
             result = user_code(lambda: fallback(cmd, payload), passing=_HANDLER_SIGNALS)
         except ParseError as exc:
+            # Checked before the scrub, which writes an External as its text (#638)
+            kw = {"started": started, "meta": meta}
+            if (
+                _fallback_holds_external(exc.context)
+                and (misplaced := self._misplaced_external("a ParseError", exc.context, kw))
+                is not None
+            ):
+                return misplaced
             context = _fallback_context(exc.context, redact)
             # A message or suggestion that is not text passes through for arg_error to
             # refuse (#617, #620); text is redacted (#165)
@@ -7558,6 +7576,13 @@ class _Run:
         except KeyboardInterrupt:
             return self._cancelled(request.path, CancelSignal("SIGINT", 130), started, meta)
         except InputRequired as exc:
+            kw = {"started": started, "meta": meta}
+            if (
+                _fallback_holds_external(exc.context)
+                and (misplaced := self._misplaced_external("an InputRequired", exc.context, kw))
+                is not None
+            ):
+                return misplaced
             context = _fallback_context(exc.context, redact)
             needed = InputRequired(
                 exc.code,
