@@ -11,7 +11,7 @@ from treaty._out import holds_external
 
 PROBE = """
 import io, sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from treaty import App, Ctx, External, ParseError
 
 @dataclass(frozen=True, slots=True)
@@ -22,6 +22,14 @@ class NoArgs:
 class Node:
     a: object = None
     b: object = None
+
+@dataclass
+class Fork:
+    a: object = field(init=False)
+    b: object = field(init=False)
+
+    def __getattr__(self, name):
+        return Fork()
 
 app = App("probe", version="1.0.0")
 
@@ -38,6 +46,8 @@ def fail(args: NoArgs, ctx: Ctx) -> dict[str, bool]:
         node = Node()
         node.a = node.b = node
         context = {"loop": node}
+    if sys.argv[1] == "fork":
+        context = {"loop": Fork()}
     if sys.argv[1] == "external":
         context["output"] = [External("child output")]
     raise ParseError("bad", context=context)
@@ -79,6 +89,13 @@ def test_a_dataclass_holding_itself_twice_in_a_handler_parse_error_writes_the_en
     for case in ("node-list", "node-self"):
         error = _error(case)
         assert error["code"] == "VALIDATION_AFTER_START", case
+
+
+def test_a_dataclass_whose_two_field_reads_each_make_a_fresh_one_writes_the_envelope() -> None:
+    # Each read doubles the walk per level up to the recursion limit, though its text fails
+    # at once; past a fixed number of field reads nothing proves it holds no External
+    error = _error("fork")
+    assert error["code"] == "INVALID_EXIT"
 
 
 def test_holds_external_finds_one_inside_a_cyclic_container_or_a_shared_one() -> None:

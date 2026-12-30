@@ -156,14 +156,21 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
     return any(_holds_external(v, depth + 1, inner) for v in items)
 
 
+_MAX_DATACLASSES = 10_000
+"""The dataclasses one walk of a key or a dataclass reads the fields of before it stops"""
+
+
 def _key_holds_external(key: object) -> bool:
     """A mapping key or a dataclass holds a ``treaty.External`` at any depth: a JSON walk
     writes it as ``str(...)``, its whole text, past any depth limit. Walked with a stack,
     not by recursion, and each container once, so a deep or odd key ends the walk. A
     dataclass's text is made by Python code, one frame or more per dataclass on the way
     down, so none past the recursion limit is in it: a field read that makes a fresh
-    dataclass each time ends the walk there"""
+    dataclass each time ends the walk there. Two such fields double the walk per level,
+    so past ``_MAX_DATACLASSES`` dataclasses nothing proves it holds no External, and it
+    counts as holding one"""
     limit = sys.getrecursionlimit()
+    left = _MAX_DATACLASSES
     stack: list[tuple[object, int]] = [(key, 0)]
     # Each walked item is kept, so no id is reused: a field's read may make a fresh one
     seen: dict[int, object] = {}
@@ -182,6 +189,9 @@ def _key_holds_external(key: object) -> bool:
             stack.extend((v, nested) for v in item)
             walked = True
         if nested < limit and (names := _field_names(item)):
+            left -= 1
+            if left < 0:
+                return True
             # A dataclass's text holds each field's repr (#616), a dict or list one's too
             stack.extend((_field(item, name), nested + 1) for name in names)
             walked = True
