@@ -7544,6 +7544,10 @@ class _Run:
             # a cancellation cancels
             result = user_code(lambda: fallback(cmd, payload), passing=_HANDLER_SIGNALS)
         except ParseError as exc:
+            # Checked before the scrub, which writes an External as its text (#638)
+            kw = {"started": started, "meta": meta}
+            if (misplaced := self._misplaced_external("a ParseError", exc.context, kw)) is not None:
+                return misplaced
             context = _fallback_context(exc.context, redact)
             # A message or suggestion that is not text passes through for arg_error to
             # refuse (#617, #620); text is redacted (#165)
@@ -7558,6 +7562,10 @@ class _Run:
         except KeyboardInterrupt:
             return self._cancelled(request.path, CancelSignal("SIGINT", 130), started, meta)
         except InputRequired as exc:
+            kw = {"started": started, "meta": meta}
+            needs = "an InputRequired"
+            if (misplaced := self._misplaced_external(needs, exc.context, kw)) is not None:
+                return misplaced
             context = _fallback_context(exc.context, redact)
             needed = InputRequired(
                 exc.code,

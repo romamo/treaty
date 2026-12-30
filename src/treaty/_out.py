@@ -165,6 +165,13 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
             return _text_holds_external(value)
         if isinstance(value, Mapping):
             items = value.values()
+        elif isinstance(value, tuple) and type(value) is not tuple:
+            try:
+                items = list(value)
+            except Exception:  # noqa: BLE001 - a tuple subclass's __iter__ is user code
+                # Written as [REDACTED] whole, never its text (#578): it holds none, and the
+                # walk goes on to its siblings (#638)
+                return False
         elif isinstance(value, (list, tuple, set, frozenset)):
             items = value
         else:
