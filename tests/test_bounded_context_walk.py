@@ -169,6 +169,74 @@ def test_a_budgeted_conversion_writes_what_redacted_wrote_unbudgeted() -> None:
         assert redacted(cut, redact) == redacted(whole, redact)
 
 
+LATE_EXTERNAL = """
+import io, json, sys
+from dataclasses import dataclass
+from treaty import App, Ctx, Exit, External
+
+@dataclass(frozen=True, slots=True)
+class Box:
+    inner: object
+
+@dataclass(frozen=True, slots=True)
+class NoArgs:
+    pass
+
+app = App("probe", version="1.0.0")
+
+@app.command("find", description="Find", danger_level="safe", exit_codes=("NOT_FOUND",))
+def find(args: NoArgs, ctx: Ctx) -> dict[str, bool]:
+    late = {"list": [External("x")], "box": Box([External("x")])}[sys.argv[1]]
+    raise Exit.NOT_FOUND("bad", context={"flat": [*range(12_000), late]})
+
+out = io.StringIO()
+code = app.run(["find"], stdin=io.StringIO(), stdout=out, stderr=io.StringIO(), isatty=False)
+print(json.dumps([code, out.getvalue()]))
+"""
+
+CHAIN = """
+import json
+from pathlib import Path
+from treaty._envelope import NodeBudget
+from treaty._scalars import ScalarRegistry
+from treaty._schema import to_jsonable
+
+chain = [1]
+for _ in range(31):
+    chain = [chain, chain]
+print(json.dumps(to_jsonable({"chain": chain}, ScalarRegistry(), base=Path("/"),
+                             context=True, budget=NodeBudget())))
+"""
+
+
+def test_an_external_past_the_budget_of_a_declared_exit_is_refused() -> None:
+    # The budget writes what is past it as "...", yet an External there is still found,
+    # as converting it would have found it (#692)
+    for late in ("list", "box"):
+        code, out = json.loads(_run(LATE_EXTERNAL, late))
+        error = json.loads(out)["error"]
+        assert error["code"] == "INVALID_EXIT", late
+        assert "treaty.External" in str(error["message"])
+        assert code != 5
+
+
+def test_the_check_past_the_budget_visits_a_shared_chain_once() -> None:
+    # 2**31 paths through 32 distinct lists: the check of the cut part is still prompt
+    shown = _run(CHAIN)
+    assert '"..."' in shown
+
+
+def test_the_check_past_the_budget_skips_a_value_whose_type_cannot_be_read() -> None:
+    class Unreadable:
+        def __getattribute__(self, name: str) -> object:
+            raise RuntimeError(name)
+
+    context = {"flat": [*range(12_000), [Unreadable()]]}
+    cut = to_jsonable(context, ScalarRegistry(), base=Path("/"), context=True, budget=NodeBudget())
+    assert isinstance(cut, dict)
+    assert cut["flat"][-1] == "..."
+
+
 def test_holds_external_finds_one_shared_or_met_deep_before_it_is_met_near_the_top() -> None:
     bottom: list[object] = [External("x")]
     chain: list[object] = bottom
