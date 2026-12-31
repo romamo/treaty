@@ -371,7 +371,7 @@ def entry_time(entry: Mapping[str, object]) -> dt.datetime | None:
 
 def read_entries(path: Path) -> Iterator[dict[str, object] | None]:
     """Every entry, oldest first; None for a line that is not a JSON object, such as one a
-    full disk cut short"""
+    full disk cut short or one nested too deep to decode"""
     for file in log_files(path):
         try:
             handle: IO[str] = retry_sharing_violation(
@@ -385,7 +385,7 @@ def read_entries(path: Path) -> Iterator[dict[str, object] | None]:
                     continue
                 try:
                     entry = json.loads(line)
-                except ValueError:
+                except ValueError, RecursionError:  # bad JSON, or nested past the stack
                     yield None
                     continue
                 yield entry if isinstance(entry, dict) else None
