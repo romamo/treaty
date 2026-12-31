@@ -1250,3 +1250,59 @@ def test_a_caught_exits_context_holding_a_value_whose_class_read_raises_is_scrub
     sly = Sly()
     assert scrub_fields({"sly": sly})["sly"] is sly
     assert list(scrub_fields({sly: "x"})) == [sly]
+
+
+class SlyText(str):
+    """Text whose ``__class__`` read raises: ``isinstance(v, str)`` still holds without it"""
+
+    __slots__ = ()
+
+    def __getattribute__(self, name: str) -> object:
+        if name == "__class__":
+            raise RuntimeError("sly")
+        return str.__getattribute__(self, name)
+
+
+class SlyNumber(int):
+    """A number whose ``__class__`` read raises"""
+
+    __slots__ = ()
+
+    def __getattribute__(self, name: str) -> object:
+        if name == "__class__":
+            raise RuntimeError("sly")
+        return int.__getattribute__(self, name)
+
+
+PIN_SECRET = "98765432"
+
+
+@pytest.mark.parametrize("cut", [True, False])
+def test_text_whose_class_read_raises_is_still_redacted(cut: bool) -> None:
+    # Dispatched by its type, never left as it is with a secret in it (#743)
+    hide = replacer({SECRET, PIN_SECRET})
+    shown = redacted(
+        {"note": SlyText(f"seen {SECRET}"), "pin": SlyNumber(PIN_SECRET)}, hide, cut=cut
+    )
+    assert shown == {"note": "seen [REDACTED]", "pin": "[REDACTED]"}
+    scrubbed = scrub_fields({"note": SlyText(f"seen {SECRET}"), "pin": SlyNumber(PIN_SECRET)}, hide)
+    assert scrubbed == {"note": "seen [REDACTED]", "pin": "[REDACTED]"}
+
+
+def test_a_key_whose_class_read_raises_is_still_redacted() -> None:
+    hide = replacer({SECRET})
+    assert list(redacted({SlyText(SECRET): "x"}, hide, cut=False, sets=True)) == ["[REDACTED]"]
+    assert list(scrub_fields({SlyText(SECRET): "x"}, hide)) == ["[REDACTED]"]
+    # Judged by its name as any text key is
+    assert scrub_fields({SlyText("api_token"): "hunter22"}) == {"api_token": "[REDACTED]"}
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_caught_exits_text_whose_class_read_raises_is_redacted(fmt: str) -> None:
+    status, out, err = run_caught(raising(lambda text: {"note": SlyText(f"seen {text}")}), fmt)
+    assert status == 0, err
+    assert SECRET not in out + err
+    if fmt == "json":
+        assert json.loads(out)["data"]["caught"] == {"note": "seen [REDACTED]"}
+    else:
+        assert "caught.note: seen [REDACTED]" in out
