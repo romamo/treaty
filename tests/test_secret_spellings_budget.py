@@ -10,6 +10,10 @@ import json
 import subprocess
 import sys
 
+from treaty._envelope import MAX_NODES
+from treaty._scalars import ScalarRegistry
+from treaty._schema import secret_leaves
+
 TEXT = "sk_live_abcdef"
 LEAF = TEXT.upper()
 """The chain's leaf: not the text given, which is redacted as the text read anyway"""
@@ -114,3 +118,21 @@ def test_an_effective_setting_of_a_shared_chain_is_written_cut() -> None:
 
 def test_a_small_effective_setting_is_written_in_full() -> None:
     assert _shown(1) == [["PLAIN-LEAF"], ["PLAIN-LEAF"]]
+
+
+def test_secret_leaves_walks_each_container_once_and_judges_the_whole_size() -> None:
+    chain: object = [LEAF]
+    for _ in range(32):
+        chain = [chain, chain]
+    assert secret_leaves(chain, ScalarRegistry()) == ([LEAF], False)
+    # Booleans and None are no secret; a number is spelled by its text
+    small = {"a": [1, 2.5, True, None], "b": (LEAF,)}
+    leaves, whole = secret_leaves(small, ScalarRegistry())
+    assert sorted(leaves) == sorted(["a", "b", "1", "2.5", LEAF])
+    assert whole
+    # Just past the budget, or holding itself: leaves only
+    assert not secret_leaves(list(range(MAX_NODES)), ScalarRegistry())[1]
+    assert secret_leaves(list(range(MAX_NODES - 1)), ScalarRegistry())[1]
+    cyclic: list[object] = [LEAF]
+    cyclic.append(cyclic)
+    assert secret_leaves(cyclic, ScalarRegistry()) == ([LEAF], False)

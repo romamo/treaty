@@ -299,7 +299,7 @@ from ._resources import Resolver, refuse_async
 from ._retry import Retrier, RetriesExhausted, Retry
 from ._rules import DefaultWhenAbsent, Excludes, RequiredWhen, RequiresAny, RequiresOne
 from ._scalars import ScalarRegistry, ScalarSpec, default_serializer
-from ._schema import audit_jsonable, to_jsonable, value_path
+from ._schema import audit_jsonable, secret_leaves, to_jsonable, value_path
 from ._select import (
     APPROX,
     STREAMING_NOT_SUPPORTED,
@@ -7598,9 +7598,19 @@ class _Run:
             # A default is in the source anyway; redacting it (max_tokens=1) garbles text
             if value is None or value == default:
                 continue
-            forms: list[object] = [value, str(value), repr(value)]
-            if not isinstance(value, (str, int, float)):
-                forms.append(to_jsonable(value, self.app.scalars, base=self.cwd))
+            forms: list[object] = [value]
+            if isinstance(value, (str, int, float)):
+                forms += [str(value), repr(value)]
+            else:
+                # No spelling is ever cut, which would let the cut part through: the whole
+                # forms only when they are small enough to take, and else each leaf's,
+                # each shared container walked once (#665)
+                leaves, small = secret_leaves(value, self.app.scalars)
+                if small:
+                    jsonable = to_jsonable(value, self.app.scalars, base=self.cwd)
+                    forms += [str(value), repr(value), jsonable]
+                else:
+                    forms += leaves
             for form in forms:
                 if isinstance(form, str) and len(form) >= MIN_REDACTED:
                     spellings.update({form, repr(form)[1:-1]})

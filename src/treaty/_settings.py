@@ -30,6 +30,7 @@ from pathlib import Path
 from ._atomic import retry_sharing_violation
 from ._config import local_config, user_config
 from ._env import CONFIG, CONTEXT, INSTANCE_ID, KNOWN, app_var
+from ._envelope import NodeBudget
 from ._envnames import EnvName, check_env_names, read_env
 from ._errors import ParseError, RegistrationError, SchemaError, UserCodeError, user_code
 from ._flags import FLAG_META, apply_scalar, coerce_text
@@ -426,7 +427,11 @@ def resolve(
             else f"{type(exc).__name__}: {exc}"
         )
     else:
-        effective = {k: to_jsonable(v, scalars, base=cwd) for k, v in values.items()}
+        # Each with a node budget: containers shared many times over are written cut, as
+        # an error's context is, not expanded without end (#665)
+        effective = {
+            k: to_jsonable(v, scalars, base=cwd, budget=NodeBudget()) for k, v in values.items()
+        }
         files = tuple(p for p, _ in loaded)
         return Resolved(value, effective, sources, files, candidates, context, opts, secrets)
     spellings = {form for name in secrets for form in _spellings(values[name], scalars)}
