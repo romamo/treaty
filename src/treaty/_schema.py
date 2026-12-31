@@ -520,7 +520,10 @@ class _Jsonable:
         if isinstance(value, float) and not math.isfinite(value):
             raise SchemaError(f"{value!r} is not a finite number, and JSON has no NaN or Infinity")
         if isinstance(value, Enum):
-            return value.value
+            # Its value converted too, as a member of an Enum with a dataclass mixin holds
+            # a dataclass there: one with no JSON form is refused here, never left for
+            # json.dumps to raise once the envelope is written (#712)
+            return self.value(value.value, depth)
         if isinstance(value, int) and not isinstance(value, bool) and value.bit_length() > 10_000:
             try:
                 str(value)
