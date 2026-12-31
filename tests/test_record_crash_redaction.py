@@ -15,6 +15,7 @@ from treaty import App, Batch, CliExit, Ctx, Exit, Item, NoArgs
 from treaty._idempotency import IdempotencyKey, claim
 from treaty._records import _spellings
 from treaty._redact import LearnedSecrets, growing_replacer
+from treaty._scalars import ScalarRegistry
 
 SECRET = "tok-9f8e7d6c5b4a"
 
@@ -338,7 +339,7 @@ def test_a_parsed_secret_array_holding_itself_is_walked_once() -> None:
     # A scalar's parse= may build an array that holds itself; its spellings still end (#569)
     looped: list[object] = [True]
     looped.append(looped)
-    assert _spellings(looped) == set()
+    assert _spellings(looped, ScalarRegistry()) == set()
 
 
 def test_a_redactor_made_before_a_record_fails_redacts_its_secrets_after() -> None:

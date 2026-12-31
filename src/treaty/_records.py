@@ -57,7 +57,7 @@ from ._redact import (
     scrub_fields,
 )
 from ._scalars import ScalarRegistry
-from ._schema import JsonSchema, schema_for
+from ._schema import JsonSchema, schema_for, secret_leaves
 from ._types import Classified, FlagType, classify, type_hints
 from ._values import ExitCodeName, InvalidValue
 
@@ -82,6 +82,8 @@ ITEMS_EMITTED_KEY = "items_emitted"
 _TRUST_KEYS = frozenset({SOURCE_KEY, TRUSTED_KEY})
 """Trust tags an external upstream adds (REQ-F-035); not fields of the record"""
 _GENERAL = ExitCodeName("GENERAL_ERROR")
+_NO_SCALARS = ScalarRegistry()
+"""No registered scalar: a secret's value walked as plain values, none of its user code run"""
 
 WarnSink = Callable[[str, str, Mapping[str, object]], None]
 
@@ -174,7 +176,7 @@ class RecordSpec:
             if f.secret:
                 for given in (raw, built):
                     if f.name in given:
-                        spellings |= _spellings(given[f.name])
+                        spellings |= _spellings(given[f.name], self.scalars)
         return spellings | line_fragments(spellings, MIN_REDACTED)
 
     def _scrub(self, exc: CliExit, spellings: set[str]) -> None:
@@ -308,26 +310,41 @@ def _scalar(target: Classified, raw: object, name: str, secret: bool) -> object:
     return apply_scalar(target.scalar, base, name, secret=secret)
 
 
-def _spellings(value: object) -> set[str]:
+def _spellings(value: object, scalars: ScalarRegistry) -> set[str]:
     """Every spelling of a secret field's value a message may quote, at least
     ``MIN_REDACTED`` long: its ``str`` and ``repr``, the escaped forms ``repr`` and JSON put
     in a message, and those of each item of an array or mapping, one secret each. A boolean
     or null has none, an item's too, nor an array of only those: a mistyped ``true`` is no
-    secret, and its ``True`` would blank every later ``True`` the run writes (#569)"""
+    secret, and its ``True`` would blank every later ``True`` the run writes (#569). A value
+    too large to spell whole, or holding a cycle, is spelled by its leaves instead, each
+    shared container walked once, as a secret argument is (#766)"""
     if value is None:
         return set()
-    values = [value]
-    if isinstance(value, dict):
-        values += value.values()
-    elif isinstance(value, (list, tuple)):
-        values += value
+    texts: list[str] = []
+    leaves: list[str] = []
+    small = True
+    if not isinstance(value, (str, int, float)):
+        try:
+            leaves, small = user_code(functools.partial(secret_leaves, value, scalars))
+        except UserCodeError:
+            # A registered scalar's serialize= or an adapter's dump raised on a value the
+            # handler may never write: walk it as plain values instead, not crash the run
+            leaves, small = secret_leaves(value, _NO_SCALARS)
+    if small:
+        values = [value]
+        if isinstance(value, dict):
+            values += value.values()
+        elif isinstance(value, (list, tuple)):
+            values += value
+        for one in values:
+            if not _no_secret(one):
+                texts += (str(one), repr(one))
+    else:
+        texts = leaves
     spellings: set[str] = set()
-    for one in values:
-        if _no_secret(one):
-            continue
-        for form in (str(one), repr(one)):
-            if len(form) >= MIN_REDACTED:
-                spellings |= {form, repr(form)[1:-1], json.dumps(form)[1:-1]}
+    for form in texts:
+        if len(form) >= MIN_REDACTED:
+            spellings |= {form, repr(form)[1:-1], json.dumps(form)[1:-1]}
     return spellings
 
 
