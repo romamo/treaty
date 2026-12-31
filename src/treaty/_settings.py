@@ -38,7 +38,7 @@ from ._parse import check_json_base, check_object
 from ._paths import check_path
 from ._redact import REDACTED, replacer, secret_name
 from ._scalars import ScalarRegistry
-from ._schema import to_jsonable
+from ._schema import secret_leaves, to_jsonable
 from ._types import Classified, FlagType, classify, type_hints
 from ._values import InstanceId, InvalidValue
 
@@ -457,8 +457,16 @@ def _spellings(value: object, scalars: ScalarRegistry) -> set[str]:
     for item in secret_items(value):
         spec = scalars.for_value(item)
         for form in (item,) if spec is None else (spec.serialize(item), item):
-            if form is not None and str(form):
-                found.add(str(form))
+            if form is None:
+                continue
+            if isinstance(form, (str, int, float)):
+                texts = [str(form)]
+            else:
+                # Whole only when small enough, else each leaf's, each shared container
+                # walked once, as the run's redactor spells it (#665)
+                leaves, small = secret_leaves(form, scalars)
+                texts = [str(form)] if small else leaves
+            found.update(text for text in texts if text)
     return found
 
 

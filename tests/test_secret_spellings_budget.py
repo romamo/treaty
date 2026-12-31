@@ -120,6 +120,64 @@ def test_a_small_effective_setting_is_written_in_full() -> None:
     assert _shown(1) == [["PLAIN-LEAF"], ["PLAIN-LEAF"]]
 
 
+REFUSED = """
+import io, json, sys
+from dataclasses import dataclass
+from treaty import App, Ctx, Flag
+
+@dataclass(frozen=True, slots=True)
+class Tree:
+    value: object
+
+def grow(text: str) -> Tree:
+    chain = [text.upper()]
+    for _ in range(int(sys.argv[1])):
+        chain = [chain, chain]
+    return Tree(chain)
+
+@dataclass(frozen=True)
+class Settings:
+    vault: Tree = Flag(default=Tree("unset"), description="A vault", secret=True)
+
+    def __post_init__(self) -> None:
+        raise ValueError("refused " + sys.argv[2])
+
+app = App("probe", version="1.0.0", settings=Settings)
+app.scalar(Tree, parse=grow)
+
+@dataclass(frozen=True)
+class NoArgs:
+    pass
+
+@app.command("go", description="Go", danger_level="safe", exit_codes=())
+def run(args: NoArgs, ctx: Ctx, settings: Settings) -> dict[str, bool]:
+    return {"ok": True}
+
+out, err = io.StringIO(), io.StringIO()
+code = app.run(["go", "--format", "json"], stdin=io.StringIO(), stdout=out, stderr=err,
+               env={"PROBE_AUDIT_LOG": "0", "PROBE_VAULT": sys.argv[3]}, isatty=False)
+print(json.dumps([code, out.getvalue(), err.getvalue()]))
+"""
+
+
+def test_a_refused_secret_setting_of_a_shared_chain_is_redacted_by_its_leaves() -> None:
+    # Settings a __post_init__ refuses: their error message is redacted too, and
+    # spelling the secret there must not expand the chain either
+    done = subprocess.run(
+        [sys.executable, "-c", REFUSED, "32", LEAF, TEXT],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    code, out, err = json.loads(done.stdout)
+    assert code != 0
+    assert LEAF not in out and LEAF not in err
+    assert "refused [REDACTED]" in json.loads(out)["error"]["message"]
+
+
 def test_secret_leaves_walks_each_container_once_and_judges_the_whole_size() -> None:
     chain: object = [LEAF]
     for _ in range(32):
