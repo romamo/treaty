@@ -82,14 +82,15 @@ def json_safe(value: object, *, keep_keys: bool = False, logged: bool = False) -
     json.dumps spells itself (``True``, ``None``, ``1.5``) stays as it is, so a terminal
     still prints it as JSON spells it (#606). With ``logged``, for a stderr line, which
     is a log layer: a dataclass whose fields hide something is written as the text
-    ``logged_text`` gives it, its credential-named fields masked (REQ-F-034, #745)"""
+    ``logged_text`` gives it, its credential-named fields masked (REQ-F-034, #745), as a
+    value or as a mapping key (#770)"""
     # Imported here, not at the top: _redact imports this module, so a top-level import
     # would be circular. The cycle marker and the path step are #581's, not a second copy
     from ._redact import CYCLE, _entered, logged_text
 
     budget = NodeBudget()
 
-    def key(k: object) -> object:
+    def key(k: object, path: frozenset[int]) -> object:
         if not class_reads(k):
             return UNPRINTABLE
         # An int key too long for str() is spelled as such a value is (#629)
@@ -98,7 +99,9 @@ def json_safe(value: object, *, keep_keys: bool = False, logged: bool = False) -
         # Only the exact types: a subclass's own __str__ may raise, which printed() catches
         if keep_keys and (k is None or type(k) in (bool, int, float)):
             return k
-        return printed(k)
+        # A dataclass key is masked as such a value is, within this walk's budget (#770)
+        masked = logged_text(k, path, budget) if logged else None
+        return printed(k) if masked is None else masked
 
     def safe(value: object, depth: int, path: frozenset[int]) -> object:
         if depth > _MAX_DEPTH or budget.spent():
@@ -125,7 +128,7 @@ def json_safe(value: object, *, keep_keys: bool = False, logged: bool = False) -
         if isinstance(value, Mapping):
             shown: dict[object, object] = {}
             for k, v in value.items():
-                text = key(k)
+                text = key(k, inner)
                 if not isinstance(text, str):  # a key keep_keys kept
                     shown[text] = safe(v, depth + 1, inner)
                     continue
