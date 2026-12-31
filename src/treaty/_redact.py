@@ -14,7 +14,7 @@ import re
 import sys
 import threading
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import cast
 
 from ._envelope import (
@@ -377,8 +377,8 @@ def _path(value: PurePath, redact: Callable[[str], str], sets: bool) -> object:
     nothing to hide, so it serializes as before; else the redacted text, which, with
     ``sets``, for a value not yet serialized, is a relative ``Path`` still, so the serializer
     joins it to the working directory, and a path the serializer refuses, one that is no
-    ``Path``, a ``PurePath`` still. A subclass whose text can't be read, its ``__str__`` or
-    ``is_absolute`` raising, is written as ``[REDACTED]``"""
+    ``Path``, a ``PurePath`` of its flavour still. A subclass whose text can't be read, its
+    ``__str__`` or ``is_absolute`` raising, is written as ``[REDACTED]``"""
     try:
         concrete = isinstance(value, Path)
         relative = concrete and not value.is_absolute()
@@ -391,7 +391,8 @@ def _path(value: PurePath, redact: Callable[[str], str], sets: bool) -> object:
     if sets and relative:
         return Path(hidden)
     if sets and not concrete:
-        return PurePath(hidden)
+        # Its own flavour, so it is refused under the name a clean one is
+        return (PureWindowsPath if isinstance(value, PureWindowsPath) else PurePosixPath)(hidden)
     return hidden
 
 

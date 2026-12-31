@@ -1057,3 +1057,10 @@ def test_a_pure_path_with_a_secret_stays_a_path_the_serializer_refuses() -> None
     assert isinstance(shown, pathlib.PurePath)
     assert not isinstance(shown, Path)
     assert str(shown) == "/tmp/[REDACTED]"
+
+
+def test_a_pure_path_with_a_secret_keeps_its_flavour() -> None:
+    # Refused under the name of the class a clean one is refused under
+    shown = redacted(pathlib.PureWindowsPath(f"C:/{SECRET}"), replacer({SECRET}), sets=True)
+    assert type(shown) is pathlib.PureWindowsPath
+    assert str(shown) == "C:\\[REDACTED]"
