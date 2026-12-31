@@ -14,6 +14,7 @@ import re
 import sys
 import threading
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from pathlib import Path, PurePath
 from typing import cast
 
 from ._envelope import (
@@ -169,6 +170,8 @@ def _redacted(
         return value if _kept(new, form) else new
     if isinstance(value, str):
         return redact(value)
+    if isinstance(value, PurePath):
+        return _path(value, redact, sets)
     if not isinstance(value, _CONTAINERS):
         dataclass = sets and _is_dataclass(value)
         if dataclass is None:
@@ -367,6 +370,31 @@ def _number(value: object, redact: Callable[[str], str]) -> object:
     return value
 
 
+def _path(value: PurePath, redact: Callable[[str], str], sets: bool) -> object:
+    """A path redacted by its text, as a string is (#725), read as the serializer writes
+    it: an absolute ``Path`` by its ``str``, a relative one by the text it is joined to the
+    working directory with, which no ``__str__`` of a subclass changes. Left as it is with
+    nothing to hide, so it serializes as before; else the redacted text, which, with
+    ``sets``, for a value not yet serialized, is a relative ``Path`` still, so the serializer
+    joins it to the working directory, and a path the serializer refuses, one that is no
+    ``Path``, a ``PurePath`` still. A subclass whose text can't be read, its ``__str__`` or
+    ``is_absolute`` raising, is written as ``[REDACTED]``"""
+    try:
+        concrete = isinstance(value, Path)
+        relative = concrete and not value.is_absolute()
+        text = str(Path(value)) if relative else str(value)
+    except Exception:  # noqa: BLE001 - a path subclass's __str__ and is_absolute are user code
+        return REDACTED
+    hidden = redact(text)
+    if hidden == text:
+        return value
+    if sets and relative:
+        return Path(hidden)
+    if sets and not concrete:
+        return PurePath(hidden)
+    return hidden
+
+
 _EXACT_FLOAT = 2**53
 """The largest integer every float spells exactly"""
 
@@ -462,6 +490,8 @@ def _scrub(
         return CUT
     if isinstance(value, str):
         return redact(value)
+    if isinstance(value, PurePath):
+        return _path(value, redact, sets=False)
     if not isinstance(value, _CONTAINERS):
         return _number(value, redact)
     if not cut and len(path) >= _output_depth():

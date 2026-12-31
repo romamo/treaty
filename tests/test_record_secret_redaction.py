@@ -2,6 +2,7 @@
 
 import io
 import json
+import pathlib
 from collections import namedtuple
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -1036,3 +1037,23 @@ def test_a_path_on_its_way_to_a_log_is_redacted_by_its_text() -> None:
     assert scrub("note", {"at": Path(f"/tmp/{SECRET}")}, redact) == {"at": "/tmp/[REDACTED]"}
     clean = Path("/tmp/ann")
     assert scrub("note", clean, redact) is clean
+
+
+class Unreadable(Path):
+    """A path whose text can't be read"""
+
+    def __str__(self) -> str:
+        raise RuntimeError("no text")
+
+
+def test_a_path_whose_text_cant_be_read_is_redacted_whole() -> None:
+    redact = replacer({SECRET})
+    assert redacted({"at": Unreadable(f"/tmp/{SECRET}")}, redact, sets=True) == {"at": "[REDACTED]"}
+
+
+def test_a_pure_path_with_a_secret_stays_a_path_the_serializer_refuses() -> None:
+    # A clean one is refused, so one holding a secret is too, its text redacted
+    shown = redacted(pathlib.PurePosixPath(f"/tmp/{SECRET}"), replacer({SECRET}), sets=True)
+    assert isinstance(shown, pathlib.PurePath)
+    assert not isinstance(shown, Path)
+    assert str(shown) == "/tmp/[REDACTED]"
