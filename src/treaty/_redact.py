@@ -8,6 +8,7 @@ using the narrower ``secret_field`` so ``author`` and ``token_count`` stay reada
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import re
 import sys
@@ -124,10 +125,13 @@ def redacted(
     ``json_safe``'s limit becomes ``...`` (#584), and so does the rest past ``MAX_NODES``
     values, never a value left unredacted (#598), unless ``cut`` is off: a command's
     ``data``, which ``json_safe`` never cuts, is written whole, and walked down to
-    ``MAX_OUTPUT_DEPTH``, below which treaty writes nothing (#691). With ``sets``, a set
-    holding a secret stays a set of its type where it can, for a value not yet serialized:
-    the strict serializer refuses it, or a registered scalar takes it, as it would a clean
-    one (#641)"""
+    ``MAX_OUTPUT_DEPTH``, below which treaty writes nothing (#691). With ``sets``, for a
+    value not yet serialized: a set holding a secret stays a set of its type where it can,
+    so the strict serializer refuses it, or a registered scalar takes it, as it would a
+    clean one (#641); a container met again inside itself is left as it is there, so the
+    serializer refuses the cycle (#631); and a dataclass's fields are redacted too, the
+    dataclass rebuilt as one of its type, so it serializes as it would have with only its
+    leaves changed (#689)"""
     return _redacted(value, redact, frozenset(), cut, sets, _budget(cut))
 
 
@@ -152,12 +156,20 @@ def _redacted(
     if isinstance(value, str):
         return redact(value)
     if not isinstance(value, _CONTAINERS):
-        return _number(value, redact)
+        if not (sets and _is_dataclass(value)):
+            return _number(value, redact)
+    # Checked before a dataclass is entered too, so a chain of them is walked no deeper
+    # than treaty writes (#691)
     if not cut and len(path) >= _output_depth():
         return _unwritten(value)
+    if not isinstance(value, _CONTAINERS):
+        within = _entered(value, path)
+        if within is None:
+            return value
+        return _dataclass(value, lambda v: _redacted(v, redact, within, cut, sets, budget))
     inner = _entered(value, path)
     if inner is None:
-        return CYCLE
+        return value if sets else CYCLE
     if isinstance(value, dict):
         # A list, not a generator: one frame per level, so a value as deep as treaty
         # writes is walked under the recursion limit
@@ -179,6 +191,35 @@ def _redacted(
 
 
 _CONTAINERS = (dict, list, tuple, set, frozenset)
+
+
+def _is_dataclass(value: object) -> bool:
+    """A dataclass instance, told by its type as the strict serializer tells it"""
+    return dataclasses.is_dataclass(type(value))
+
+
+def _dataclass(value: object, redact: Callable[[object], object]) -> object:
+    """A dataclass with its fields redacted (#689): left as it is with nothing to hide, so
+    a scalar's ``serialize=`` still gets it, else one of its type holding the redacted
+    fields, made without running its ``__init__`` or ``__post_init__``, frozen or slotted
+    as it is. Its field reads and a field's own descriptor are user code: when one raises,
+    its fields can't be told, so the whole value is written as ``[REDACTED]``, as a tuple
+    subclass whose ``__iter__`` raises is (#578), and the run goes on"""
+    try:
+        names = [f.name for f in dataclasses.fields(value)]  # type: ignore[arg-type]
+        old = [getattr(value, name) for name in names]
+    except Exception:  # noqa: BLE001 - a dataclass's attribute reads are user code
+        return REDACTED
+    new = [redact(item) for item in old]
+    if all(map(_kept, new, old, strict=True)):
+        return value
+    try:
+        rebuilt = object.__new__(type(value))
+        for name, item in zip(names, new, strict=True):
+            object.__setattr__(rebuilt, name, item)
+    except Exception:  # noqa: BLE001 - a field's descriptor, and its class's layout, are user code
+        return REDACTED
+    return rebuilt
 
 
 def _set(value: set[object] | frozenset[object], old: list[object], items: list[object]) -> object:

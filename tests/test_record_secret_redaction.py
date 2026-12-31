@@ -775,3 +775,19 @@ def test_redacted_with_sets_keeps_a_dataclass_of_its_type() -> None:
     shown = redacted([Kept("ann", f"seen {SECRET}"), clean], replacer({SECRET}), sets=True)
     assert shown == [Kept("ann", "seen [REDACTED]"), clean]
     assert isinstance(shown, list) and shown[1] is clean
+
+
+def listed(text: str) -> object:
+    items: list[object] = [f"seen {text}"]
+    items.append(items)
+    return {"items": items}
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_list_that_holds_itself_and_a_secret_is_refused_as_a_clean_one(fmt: str) -> None:
+    # Left a cycle where the redaction walk meets it again, never [CYCLE] (#631)
+    status, out, err = run_caught(raising(listed), fmt)
+    clean_status, _, _ = run_caught(raising(lambda _: listed("ann")), fmt)
+    assert SECRET not in out + err
+    assert "[CYCLE]" not in out + err
+    assert status == clean_status != 0
