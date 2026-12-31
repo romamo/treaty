@@ -29,7 +29,7 @@ from enum import Enum, Flag
 from pathlib import Path
 from typing import Any
 
-from ._envelope import _MAX_DEPTH, CUT, UNPRINTABLE, NodeBudget, class_reads
+from ._envelope import _MAX_DEPTH, CUT, UNPRINTABLE, NodeBudget, class_reads, type_name
 from ._errors import RegistrationError, SchemaError
 from ._flags import FLAG_META
 from ._out import Binary, External, out_spec, union_of
@@ -525,9 +525,10 @@ class _Jsonable:
             # json.dumps to raise once the envelope is written (#712). A member whose value
             # is the member itself is refused as a container that holds itself is
             if id(value) in self.open:
+                name = type_name(value)
                 raise SchemaError(
-                    f"a {type(value).__name__} member whose value holds itself, which has "
-                    "no JSON form"
+                    f"{f'a {name}' if name is not None else 'an Enum'} member whose value "
+                    "holds itself, which has no JSON form"
                 )
             self.open.add(id(value))
             try:
@@ -569,14 +570,20 @@ class _Jsonable:
                 "cannot serialize a value whose class's attribute lookup raises"
             ) from None
         if not container:
+            # Its type's name is read through its metaclass, user code: one that can't be
+            # read is named no type (#722)
+            name = type_name(value)
+            what = name if name is not None else "a value whose class name cannot be read"
             raise SchemaError(
-                f"cannot serialize {type(value).__name__} to JSON; register it with "
-                "app.scalar(...), or its model family with app.output_adapter(...)"
+                f"cannot serialize {what} to JSON; register it with app.scalar(...), or its "
+                "model family with app.output_adapter(...)"
             )
         if id(value) in self.open:
+            name = type_name(value)
             raise SchemaError(
-                f"a {type(value).__name__} that contains itself, which has no JSON form; "
-                "return a tree whose children are new objects, or refer to a node by its id"
+                f"{f'a {name}' if name is not None else 'a value'} that contains itself, which "
+                "has no JSON form; return a tree whose children are new objects, or refer to "
+                "a node by its id"
             )
         if depth >= MAX_OUTPUT_DEPTH:
             raise SchemaError(
@@ -615,7 +622,11 @@ class _Jsonable:
             for k, v in value.items():
                 # In a context, a key whose __class__ read raises is no str either (#651)
                 if (self.context and not class_reads(k)) or not isinstance(k, str):
-                    raise SchemaError(f"dict keys must be str, got {type(k).__name__}")
+                    name = type_name(k)
+                    raise SchemaError(
+                        "dict keys must be str, got "
+                        f"{name if name is not None else 'a key whose class name cannot be read'}"
+                    )
                 # read by both texts of a str subclass, as scrub reads a key (#694)
                 if masked and not deep and secret_name(key_name(k)):
                     out[k] = REDACTED

@@ -16,6 +16,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from ._envelope import type_name
 from ._errors import ParseError, SchemaError
 from ._values import CommandPath, InvalidValue
 
@@ -190,7 +191,9 @@ def take(
         # A plain list is the whole collection
         items, after, total = list(result), None, len(result)
     else:
-        raise SchemaError(f"{type(result).__name__}, not a list or a treaty.Page")
+        # Its type's name is read through its metaclass, user code (#722)
+        what = type_name(result) or "a value whose class name cannot be read"
+        raise SchemaError(f"{what}, not a list or a treaty.Page")
     end = None if limit.count is None else position.skip + limit.count
     window = items[position.skip : end]
     following: Position | None = None

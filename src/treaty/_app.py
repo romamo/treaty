@@ -129,6 +129,7 @@ from ._envelope import (
     printed,
     serialize,
     terminal_text,
+    type_name,
     visible,
     with_meta,
     write_envelope,
@@ -6754,7 +6755,9 @@ class _Run:
         """``data`` of a ``Batch``: the summary and one result per item, in the handler's
         order, and why an item's value breaks the effect contract, if one does"""
         if not isinstance(result, Batch):
-            raise SchemaError(f"{type(result).__name__}, not a treaty.Batch")
+            # Its type's name is read through its metaclass, user code (#722)
+            what = type_name(result) or "a value whose class name cannot be read"
+            raise SchemaError(f"{what}, not a treaty.Batch")
         results: list[dict[str, object]] = []
         effects: set[str] = set()
         problem: str | None = None
@@ -7775,7 +7778,8 @@ class _Run:
         if isinstance(value, Job) and isinstance(data, dict):
             data = with_links(data, self.app.name)  # REQ-C-022
         if data is not None and not isinstance(data, (dict, list)):
-            raise SchemaError(f"{type(value).__name__}, not an object, array, or null")
+            what = type_name(value) or "a value whose class name cannot be read"
+            raise SchemaError(f"{what}, not an object, array, or null")
         return data
 
     def _broken(

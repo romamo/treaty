@@ -70,6 +70,18 @@ def class_reads(value: object) -> bool:
     return True
 
 
+def type_name(value: object) -> str | None:
+    """The name of ``value``'s type, for a refusal's message; None when it can't be read:
+    its metaclass's lookup raises, or answers with no str (#722)"""
+    try:
+        name = type(value).__name__
+        # isinstance reads a non-str answer's __class__, user code too
+        text = str.__str__(name) if isinstance(name, str) else None
+    except Exception:  # noqa: BLE001 - a metaclass's attribute lookup is user code
+        return None
+    return text
+
+
 def json_safe(value: object, *, keep_keys: bool = False) -> object:
     """Error context is diagnostic and holds whatever a parser or handler put there:
     rejected input (NaN, an int too long for ``str()``, deep nesting) or objects such
