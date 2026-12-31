@@ -85,10 +85,13 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
     return safe(value, 0, frozenset())
 
 
-def json_safe_entries(entries: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
+def json_safe_entries(
+    entries: Sequence[Mapping[str, object]], *, depth: int = 1
+) -> list[dict[str, object]]:
     """``json_safe`` of an error's ``errors`` entries, as one walk of the list: they share
     one budget, but past it each entry stays a mapping of its keys, its values cut to
-    ``...``, as a single error's context is, never the entry itself (#744)"""
+    ``...``, as a single error's context is, never the entry itself (#744). Each entry is
+    walked at ``depth``: 1 as in the list, 0 as ``json_safe`` of the entry alone (#751)"""
     from ._redact import _entered
 
     budget = NodeBudget()
@@ -102,7 +105,7 @@ def json_safe_entries(entries: Sequence[Mapping[str, object]]) -> list[dict[str,
         within = _entered(entry, inner)
         assert within is not None, "an entry is a new mapping, never the list itself"
         # Without keep_keys every key is written as text
-        out.append(cast(dict[str, object], mapping(entry, 1, within)))
+        out.append(cast(dict[str, object], mapping(entry, depth, within)))
     return out
 
 
@@ -498,7 +501,9 @@ class ErrorDetail:
         if self.phase is not None:
             out["phase"] = self.phase
         if self.errors is not None:
-            out["errors"] = [json_safe(dict(e)) for e in self.errors]
+            # One budget for every entry, each walked as a copy at the top, as it was
+            # alone, so an entry under the budget is written as before (#751)
+            out["errors"] = json_safe_entries([dict(e) for e in self.errors], depth=0)
         if self.alternatives is not None:
             out["alternatives"] = [dict(a) for a in self.alternatives]
         if self.auth_methods is not None:
