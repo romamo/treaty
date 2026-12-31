@@ -2942,7 +2942,9 @@ def _call(
     resolver = Resolver(command.resource_graph, args, ctx, provided)
     resources = resolver.all((*command.resources, *_output_deps(command, ctx)))
     result = _located(command, args, ctx, resources)
-    if inspect.isawaitable(result):
+    # isawaitable reads __class__, user code (D-2): an unreadable result is no awaitable,
+    # and the serializer refuses it (#756)
+    if class_reads(result) and inspect.isawaitable(result):
         # A decorated coroutine that registration could not see (REQ-F-049): its body
         # never ran, which a success envelope would hide
         if inspect.iscoroutine(result):
@@ -5911,8 +5913,15 @@ class _Run:
         code, the process's too, whatever the exit code table says it means (#35)"""
         if code is None:
             code = 0
-        if isinstance(code, bool) or not isinstance(code, int) or not 0 <= code <= 255:
-            shown = code if isinstance(code, int) else f"a {type(code).__qualname__}"
+        # isinstance reads __class__, user code: an unreadable one is no exit code (#756)
+        readable = class_reads(code)
+        if (
+            not readable
+            or isinstance(code, bool)
+            or not isinstance(code, int)
+            or not 0 <= code <= 255
+        ):
+            shown = code if readable and isinstance(code, int) else f"a {type(code).__qualname__}"
             return self._broken(
                 command,
                 "INVALID_EXIT",
@@ -6665,7 +6674,8 @@ class _Run:
         except StepError as exc:
             message = f"Command {command.path} broke its step manifest: {exc}"
             return self._broken(command, "INVALID_STEP", message, started, full_meta)
-        if isinstance(outcome, Crashed):
+        # A result whose class can't be read is no Crashed: the serializer refuses it (#756)
+        if class_reads(outcome) and isinstance(outcome, Crashed):
             if command.passthrough and isinstance(outcome.exc, SystemExit):
                 # A delegated parser exits as it would on its own: 2 for usage, 0 for --help
                 status = self._exit_status(outcome.exc)
@@ -6681,6 +6691,9 @@ class _Run:
         batch_problem: str | None = None
         data: object
         try:
+            if not class_reads(result):
+                # Before the page, batch and shim checks, which read its class too (#756)
+                raise SchemaError("cannot serialize a value whose class can't be read")
             if command.paginated:
                 if isinstance(result, (list, tuple)):
                     result = self._sorted_list(command, result)

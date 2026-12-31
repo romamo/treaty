@@ -67,6 +67,69 @@ def test_data_whose_class_cant_be_read_is_refused_as_nan_is(
     assert "Traceback" not in err
 
 
+def run_whole(value: object, *, is_async: bool) -> tuple[int, Any, str]:
+    app = App("probe", version="1.0.0")
+
+    if is_async:
+
+        @app.command("get", description="Get", danger_level="safe", exit_codes=())
+        async def aget(args: NoArgs, ctx: Ctx) -> dict[str, object]:
+            return value  # type: ignore[return-value]
+
+    else:
+
+        @app.command("get", description="Get", danger_level="safe", exit_codes=())
+        def get(args: NoArgs, ctx: Ctx) -> dict[str, object]:
+            return value  # type: ignore[return-value]
+
+    out, err = io.StringIO(), io.StringIO()
+    code = app.run(["get"], stdin=io.StringIO(), stdout=out, stderr=err, env={}, isatty=False)
+    return code, json.loads(out.getvalue()), err.getvalue()
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("make", [Unreadable, NoClass])
+def test_a_whole_result_whose_class_cant_be_read_is_refused(make: type, is_async: bool) -> None:
+    """The handler's whole result, not just a value inside it (#756): the awaitable check
+    on a def handler's result read its class and crashed"""
+    nan_code, nan_envelope, _ = run_whole(float("nan"), is_async=is_async)
+    code, envelope, err = run_whole(make(), is_async=is_async)
+    error = envelope["error"]
+    assert error["code"] == nan_envelope["error"]["code"] == "INVALID_OUTPUT"
+    assert code == nan_code
+    assert envelope["meta"]["exit_code"] == nan_envelope["meta"]["exit_code"]
+    assert "class can't be read" in error["message"]
+    assert "boom" not in error["message"]
+    assert "no class" not in error["message"]
+    assert "Traceback" not in err
+
+
+def run_passthrough(value: object) -> tuple[int, Any, str]:
+    app = App("probe", version="1.0.0")
+
+    @app.command("get", description="Get", danger_level="safe", exit_codes=(), passthrough=True)
+    def get(args: NoArgs, ctx: Ctx) -> int:
+        return value  # type: ignore[return-value]
+
+    out, err = io.StringIO(), io.StringIO()
+    code = app.run(["get"], stdin=io.StringIO(), stdout=out, stderr=err, env={}, isatty=False)
+    return code, json.loads(err.getvalue().splitlines()[-1]), err.getvalue()
+
+
+@pytest.mark.parametrize("make", [Unreadable, NoClass])
+def test_a_passthrough_exit_code_whose_class_cant_be_read_is_refused(make: type) -> None:
+    """Past the awaitable check, a passthrough handler's result met the exit code checks,
+    which read its class too, and the error escaped App.run (#756)"""
+    str_code, str_envelope, _ = run_passthrough("x")
+    code, envelope, err = run_passthrough(make())
+    error = envelope["error"]
+    assert error["code"] == str_envelope["error"]["code"] == "INVALID_EXIT"
+    assert code == str_code == envelope["meta"]["exit_code"]
+    assert "boom" not in err
+    assert "no class" not in err
+    assert "Traceback" not in err
+
+
 @pytest.mark.parametrize("make", [Unreadable, NoClass])
 def test_a_data_key_whose_class_cant_be_read_is_refused(make: type) -> None:
     code, envelope, err = run({"v": {make(): 1}})
