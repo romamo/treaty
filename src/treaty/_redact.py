@@ -22,6 +22,7 @@ from ._envelope import (
     CUT,
     UNPRINTABLE,
     NodeBudget,
+    class_reads,
     printed,
     strip_7bit_escapes,
     strip_escapes,
@@ -168,6 +169,10 @@ def _redacted(
         # At the value's own depth, as the serializer converts the form
         new = _redacted(form, redact, path, cut, sets, budget, serial)
         return value if _kept(new, form) else new
+    # isinstance reads __class__ through the value's __getattribute__, user code (#651):
+    # one whose read raises is left as it is, for the run's serialization to answer
+    if not class_reads(value):
+        return value
     if isinstance(value, str):
         return redact(value)
     if isinstance(value, PurePath):
