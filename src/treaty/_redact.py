@@ -347,7 +347,8 @@ def scrub(
     audit log (REQ-O-030) must call. A container that holds itself becomes ``[CYCLE]``
     where it comes back (#580). What lies deeper than ``json_safe``'s limit becomes ``...``
     (#584), and so does the rest past ``MAX_NODES`` values (#598), unless ``cut`` is off: a
-    command's ``data`` is written whole"""
+    command's ``data`` is written whole, and walked down to ``MAX_OUTPUT_DEPTH``, below
+    which treaty writes nothing (#690)"""
     return _scrub(key, value, redact, frozenset(), cut, _budget(cut))
 
 
@@ -369,11 +370,16 @@ def _scrub(
         return redact(value)
     if not isinstance(value, _CONTAINERS):
         return _number(value, redact)
+    if not cut and len(path) >= _output_depth():
+        return _unwritten(value)
     inner = _entered(value, path)
     if inner is None:
         return CYCLE
     if isinstance(value, dict):
-        return _scrub_fields(value, redact, inner, cut, budget)
+        # Built here, not by _scrub_fields: one frame per level, so a value as deep as
+        # treaty writes is walked under the recursion limit
+        entries = [(k, _scrub(_name(k), v, redact, inner, cut, budget)) for k, v in value.items()]
+        return _keyed(entries, redact)
     if isinstance(value, list):
         return [_scrub("", v, redact, inner, cut, budget) for v in value]
     if isinstance(value, (set, frozenset)):
@@ -437,8 +443,24 @@ def _scrub_fields(
     cut: bool,
     budget: NodeBudget,
 ) -> dict[str, object]:
-    entries = ((k, _scrub(_name(k), v, redact, path, cut, budget)) for k, v in fields.items())
+    entries = [(k, _scrub(_name(k), v, redact, path, cut, budget)) for k, v in fields.items()]
     return cast(dict[str, object], _keyed(entries, redact))
+
+
+@functools.cache
+def _output_depth() -> int:
+    """``MAX_OUTPUT_DEPTH``, read once the walk first needs it"""
+    from ._schema import MAX_OUTPUT_DEPTH  # _schema imports this module
+
+    return MAX_OUTPUT_DEPTH
+
+
+def _unwritten(value: object) -> object:
+    """A container nested ``MAX_OUTPUT_DEPTH`` deep in a walk that never cuts (#690):
+    treaty writes nothing that deep, and refuses a value holding one whole, so a plain
+    list, dict, or tuple is left as it is, unwalked. Any other, which a registered scalar
+    or output adapter might still write, is ``[REDACTED]``: never a secret written"""
+    return value if type(value) in (list, dict, tuple) else REDACTED
 
 
 class StreamRedactor:

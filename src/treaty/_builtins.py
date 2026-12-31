@@ -66,6 +66,7 @@ from ._meta import find_project_root
 from ._mode import Format
 from ._out import Out
 from ._redact import scrub
+from ._schema import MAX_OUTPUT_DEPTH
 from ._session import outputs
 from ._skills import render, skill_file
 from ._tools import ToolEntry, tool_entries, tool_fields
@@ -1009,7 +1010,7 @@ def register_audit_log(app: App) -> None:
         kept: deque[dict[str, object]] = deque(maxlen=args.limit)
         unreadable = 0
         for entry in read_entries(path):
-            if entry is None:
+            if entry is None or not _entry_writable(entry):
                 unreadable += 1
                 continue
             if wanted is not None and not command_matches(entry.get("command"), wanted):
@@ -1026,11 +1027,28 @@ def register_audit_log(app: App) -> None:
         if unreadable:
             ctx.warn(
                 AUDIT_LINES_UNREADABLE,
-                f"{unreadable} lines of the audit log are not JSON objects and were skipped",
+                f"{unreadable} lines of the audit log can't be read or written: not JSON "
+                f"objects, or nested more than {MAX_OUTPUT_DEPTH} arrays and objects deep; "
+                "they were skipped",
                 count=unreadable,
                 path=str(path),
             )
         yield from kept
+
+
+def _entry_writable(entry: dict[str, object]) -> bool:
+    """Whether a stored entry nests no deeper than treaty writes, ``MAX_OUTPUT_DEPTH``: a
+    deeper one has no JSON form (#690). Walked with a stack, not by recursion, so a line
+    nested thousands deep ends the walk, not the run"""
+    stack: list[tuple[object, int]] = [(entry, 0)]
+    while stack:
+        value, depth = stack.pop()
+        if isinstance(value, (dict, list)):
+            if depth >= MAX_OUTPUT_DEPTH:
+                return False
+            items = value.values() if isinstance(value, dict) else value
+            stack.extend((item, depth + 1) for item in items)
+    return True
 
 
 @dataclass(frozen=True, slots=True)

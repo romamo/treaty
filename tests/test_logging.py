@@ -2051,6 +2051,35 @@ def test_an_entry_past_the_context_budget_is_read_back_in_full(tmp_path: Path) -
     assert found["args"] == {"ids": list(range(20_000)), "password": "[REDACTED]"}
 
 
+def test_an_entry_too_deep_to_write_is_skipped_with_the_unreadable_lines(tmp_path: Path) -> None:
+    """One nested past what treaty writes has no JSON form: counted, not a crash (#690)"""
+    path = log_file(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    deep = "[" * 5_000 + "]" * 5_000
+    path.write_text(f'{{"command": "warn", "args": {{"deep": {deep}}}}}\n')
+    old_entry(tmp_path, args={"n": 1})
+    code, lines = query(tmp_path, [])
+    assert code == 0
+    assert [e["args"] for e in events(lines)] == [{"n": 1}]
+    (warning,) = lines[-1]["warnings"]
+    assert warning["code"] == "AUDIT_LINES_UNREADABLE" and warning["context"]["count"] == 1
+
+
+def test_an_entry_nested_hundreds_deep_is_read_back_whole(tmp_path: Path) -> None:
+    """Within what treaty writes, the redaction walk fits under the recursion limit"""
+    nested: dict[str, object] = {"password": "plain"}
+    for _ in range(380):
+        nested = {"k": nested}
+    old_entry(tmp_path, args={"nested": nested})
+    code, lines = query(tmp_path, [])
+    assert code == 0
+    (found,) = events(lines)
+    inner = found["args"]["nested"]
+    for _ in range(380):
+        inner = inner["k"]
+    assert inner == {"password": "[REDACTED]"}
+
+
 def test_limit_100_returns_the_newest_100_oldest_first(tmp_path: Path) -> None:
     for n in range(120):
         old_entry(tmp_path, timestamp=f"2099-01-01T00:{n // 60:02d}:{n % 60:02d}Z", n=n)
