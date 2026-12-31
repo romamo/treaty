@@ -815,6 +815,73 @@ class Kept(UserDict[object, object]):
     pass
 
 
+DEEP: dict[str, object] = {}
+"""The context value the deep-External runs below raise, set before each run"""
+
+
+def deep_external(depth: int, shape: str) -> object:
+    value: object = External("secret")
+    for _ in range(depth):
+        value = [value] if shape == "list" else {"k": value}
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class DeepChecked:
+    x: str = Flag(default="x", description="Unused")
+
+    def __post_init__(self) -> None:
+        raise ParseError("bad", context={"v": DEEP["v"]})
+
+
+def deep_fallback(cmd: str, payload: Mapping[str, object]) -> object:
+    raise ParseError("bad", context={"v": DEEP["v"]})
+
+
+def test_an_external_past_the_walk_s_depth_limit_reaches_no_output() -> None:
+    # holds_external stops at depth 64 (#655): an External further down is cut to "..."
+    # at depth 32 before any caller writes the context, in JSON and on a plain stderr line
+    app = App("runner", version="1.0.0", exec_fallback=deep_fallback)
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: How, ctx: Ctx) -> dict[str, str]:
+        context = {"v": DEEP["v"]}
+        if args.how == "arg":
+            raise Exit.ARG_ERROR("bad", context=context)
+        if args.how == "input":
+            raise InputRequired("NEEDS_ANSWER", "need", suggestion="pass --yes", context=context)
+        raise ParseError("bad", context=context)
+
+    @app.command("early", description="Early", danger_level="safe", exit_codes=())
+    def early(args: DeepChecked, ctx: Ctx) -> dict[str, str]:
+        return {}
+
+    runs: dict[str, tuple[list[str], int, str]] = {
+        "parse": (["go", "--how", "parse"], 1, "VALIDATION_AFTER_START"),
+        "arg": (["go", "--how", "arg"], 1, "VALIDATION_AFTER_START"),
+        "input": (["go", "--how", "input"], 4, "NEEDS_ANSWER"),
+        "phase1": (["early"], 2, "ARG_ERROR"),
+        "fallback": (["exec"], 1, "ARG_ERROR"),
+    }
+    for depth in (65, 66, 100):
+        for shape in ("list", "dict"):
+            DEEP["v"] = deep_external(depth, shape)
+            for name, (argv, want, error) in runs.items():
+                for mode in ("json", "plain"):
+                    case = (depth, shape, name, mode)
+                    out, err = io.StringIO(), io.StringIO()
+                    stdin = io.StringIO(json.dumps({"_cmd": "old"}) + "\n")
+                    argv_mode = [*argv, "--format", mode]
+                    code = app.run(argv_mode, stdin=stdin, stdout=out, stderr=err, env={})
+                    for text in (out.getvalue(), err.getvalue()):
+                        assert "External(" not in text and "secret" not in text, case
+                    assert code == want, case
+                    assert error in out.getvalue() + err.getvalue(), case
+                    if mode == "json":
+                        line = out.getvalue().splitlines()[0]
+                        assert json.loads(line)["error"]["code"] == error, case
+
+
 def test_a_mapping_not_a_dict_written_by_its_text_on_a_stderr_line_is_invalid_exit() -> None:
     # A stderr line writes a mapping that is no dict as str(...), each key and value by its
     # repr, where json_safe writes each by its text: External(value='secret') printed
