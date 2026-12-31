@@ -23,7 +23,7 @@ import math
 import re
 import types
 import typing
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from decimal import Decimal
 from enum import Enum, Flag
 from pathlib import Path
@@ -507,9 +507,9 @@ class _Jsonable:
         uncounted, as ``scrub`` writes it (#613)"""
         self.open: set[int] = set()
         """The containers being converted, by id, from the root down to the current one"""
-        self.checked: dict[int, object] = {}
-        """The containers past the budget already checked for an External, by id; each
-        kept, so its id isn't reused by a value made during the check"""
+        self.checked: dict[int, tuple[object, int]] = {}
+        """The containers past the budget already checked, by id, each with its height;
+        each kept, so its id isn't reused by a value made during the check"""
 
     def value(self, value: object, depth: int) -> object:
         # isinstance reads __class__ through the value's __getattribute__, user code (D-2)
@@ -521,6 +521,23 @@ class _Jsonable:
             return self.value(spec.serialize(value), depth)
         if (adapter := scalars.adapters.for_value(value)) is not None:
             return self.value(scalars.adapters.dump(value, adapter), depth)
+        if (plain := self.plain(value)) is not _CONTAINER:
+            return plain
+        if id(value) in self.open:
+            raise _holds_itself(value)
+        if depth >= MAX_OUTPUT_DEPTH:
+            raise _too_deep()
+        self.open.add(id(value))
+        try:
+            return self.container(value, depth + 1)
+        finally:
+            self.open.discard(id(value))
+
+    def plain(self, value: object) -> object:
+        """``value`` written as JSON when it is neither a container nor a registered
+        scalar's or adapter's value, ``_CONTAINER`` for a list, tuple, dict, or dataclass
+        instance; a value with no JSON form raises ``SchemaError``. Shared by conversion
+        and by the check of the part past the budget (#705), so both refuse the same"""
         if isinstance(value, float) and not math.isfinite(value):
             raise SchemaError(f"{value!r} is not a finite number, and JSON has no NaN or Infinity")
         if isinstance(value, Enum):
@@ -544,30 +561,21 @@ class _Jsonable:
             return _decimal(value)
         if isinstance(value, External):
             raise _external()
-        container = isinstance(value, (list, tuple, dict)) or (
+        if isinstance(value, (list, tuple, dict)) or (
             dataclasses.is_dataclass(value) and not isinstance(value, type)
+        ):
+            return _CONTAINER
+        raise SchemaError(
+            f"cannot serialize {type(value).__name__} to JSON; register it with "
+            "app.scalar(...), or its model family with app.output_adapter(...)"
         )
-        if not container:
-            raise SchemaError(
-                f"cannot serialize {type(value).__name__} to JSON; register it with "
-                "app.scalar(...), or its model family with app.output_adapter(...)"
-            )
-        if id(value) in self.open:
-            raise SchemaError(
-                f"a {type(value).__name__} that contains itself, which has no JSON form; "
-                "return a tree whose children are new objects, or refer to a node by its id"
-            )
-        if depth >= MAX_OUTPUT_DEPTH:
-            raise SchemaError(
-                f"a value nested more than {MAX_OUTPUT_DEPTH} arrays and objects deep; "
-                "return the tree flat, such as a list of {path, parent, depth} entries in "
-                "depth-first order"
-            )
-        self.open.add(id(value))
-        try:
-            return self.container(value, depth + 1)
-        finally:
-            self.open.discard(id(value))
+
+    def key(self, key: object) -> str:
+        """``key`` when it is a str, as a JSON object's key must be; ``SchemaError`` else"""
+        # In a context, a key whose __class__ read raises is no str either (#651)
+        if (self.context and not class_reads(key)) or not isinstance(key, str):
+            raise SchemaError(f"dict keys must be str, got {type(key).__name__}")
+        return key
 
     def container(self, value: object, depth: int) -> object:
         # A try costs nothing until a SchemaError passes it; it gains its key on the way out,
@@ -584,7 +592,9 @@ class _Jsonable:
             for i, v in enumerate(value):
                 try:
                     items.append(
-                        self.cut(v) if deep or (budget and budget.spent()) else self.value(v, depth)
+                        self.cut(v, depth)
+                        if deep or (budget and budget.spent())
+                        else self.value(v, depth)
                     )
                 except SchemaError as exc:
                     exc.at = (i, *exc.at)
@@ -592,17 +602,17 @@ class _Jsonable:
             return items
         if isinstance(value, dict):
             out: dict[str, object] = {}
-            for k, v in value.items():
-                # In a context, a key whose __class__ read raises is no str either (#651)
-                if (self.context and not class_reads(k)) or not isinstance(k, str):
-                    raise SchemaError(f"dict keys must be str, got {type(k).__name__}")
+            for key, v in value.items():
+                k = self.key(key)
                 # read by its str, as scrub reads a key: a str subclass may print otherwise
                 if masked and not deep and secret_name(printed(k)):
                     out[k] = REDACTED
                     continue
                 try:
                     out[k] = (
-                        self.cut(v) if deep or (budget and budget.spent()) else self.value(v, depth)
+                        self.cut(v, depth)
+                        if deep or (budget and budget.spent())
+                        else self.value(v, depth)
                     )
                 except SchemaError as exc:
                     exc.at = (k, *exc.at)
@@ -620,52 +630,126 @@ class _Jsonable:
             try:
                 item = getattr(value, f.name)
                 fields[f.name] = (
-                    self.cut(item) if budget and budget.spent() else self.value(item, depth)
+                    self.cut(item, depth) if budget and budget.spent() else self.value(item, depth)
                 )
             except SchemaError as exc:
                 exc.at = (f.name, *exc.at)
                 raise
         return fields
 
-    def cut(self, value: object) -> str:
+    def cut(self, value: object, depth: int) -> str:
         """``CUT`` for an item past the budget or the depth limit, unconverted. In an
-        error's context it is checked first for a ``treaty.External``, which converting
-        it would have refused (#692): each container once, by id, so the check costs the
-        distinct containers, not the paths through shared ones (#598), and with a stack
-        rather than recursion, so no depth reaches the recursion limit. It runs no user
-        code that conversion wouldn't: a value whose ``__class__`` read raises is skipped,
-        as conversion writes it ``[UNPRINTABLE]`` (#651), and a registered scalar's or an
-        adapter's value is never serialized or dumped, its own value not walked. The
-        error's ``at`` is the cut item's place, not the External's inside it"""
+        error's context it is checked first for what converting it at ``depth`` would
+        have refused: a ``treaty.External`` (#692), a leaf ``plain`` refuses, such as NaN
+        or an unregistered type, a non-str key, a value that holds itself, and nesting
+        past ``MAX_OUTPUT_DEPTH`` (#705). Each container is walked once, by id, so the
+        check costs the distinct containers, not the paths through shared ones (#598),
+        and with a stack rather than recursion, so no depth reaches the recursion limit.
+        It runs no user code that conversion wouldn't: a value whose ``__class__`` read
+        raises is skipped, as conversion writes it ``[UNPRINTABLE]`` (#651), and a
+        registered scalar's or an adapter's value is never serialized or dumped, its own
+        value not walked. The error's ``at`` is the cut item's place, not the place of
+        what it refused inside it"""
         if not self.context:
             # An audit argument past scrub's limits is cut as scrub cuts it: an External
             # there reaches nobody, and one converted is written [UNPRINTABLE] anyway
             return CUT
-        scalars, checked = self.scalars, self.checked
-        stack = [value]
-        while stack:
-            item = stack.pop()
-            # isinstance reads __class__ through the value's __getattribute__, user code
-            if not class_reads(item):
-                continue
-            if scalars.for_value(item) is not None or scalars.adapters.for_value(item) is not None:
-                continue
-            if isinstance(item, External):
-                raise _external()
-            if isinstance(item, (list, tuple, dict)) or (
-                dataclasses.is_dataclass(item) and not isinstance(item, type)
-            ):
-                if id(item) in checked:
-                    continue
-                checked[id(item)] = item
-                if isinstance(item, dict):
-                    # items(), as conversion reads a dict, a subclass's own included
-                    stack.extend(v for _, v in item.items())
-                elif isinstance(item, (list, tuple)):
-                    stack.extend(item)
-                else:
-                    stack.extend(getattr(item, f.name) for f in dataclasses.fields(item))
+        self.height(value, MAX_OUTPUT_DEPTH - depth)
         return CUT
+
+    def height(self, value: object, room: int) -> int:
+        """How many containers deep ``value`` nests, 0 for a leaf, once it is checked as
+        ``cut`` says; more than ``room`` is refused as too deep. A container's height is
+        kept in ``checked`` by id, the container kept too so its id isn't reused, and a
+        container met again is not walked again. A cycle is refused when the walk meets
+        a container on its own path, or one being converted above the cut item"""
+        if not self.walks(value):
+            return 0
+        checked, converting = self.checked, self.open
+        if (seen := checked.get(id(value))) is not None:
+            if seen[1] > room:
+                raise _too_deep()
+            return seen[1]
+        if id(value) in converting:
+            raise _holds_itself(value)
+        if room <= 0:
+            raise _too_deep()
+        frames = [(value, self.items(value))]
+        tallest = [0]
+        path = {id(value)}
+        while frames:
+            node, items = frames[-1]
+            for item in items:
+                if not self.walks(item):
+                    continue
+                if (seen := checked.get(id(item))) is not None:
+                    if len(frames) + seen[1] > room:
+                        raise _too_deep()
+                    tallest[-1] = max(tallest[-1], seen[1])
+                    continue
+                if id(item) in path or id(item) in converting:
+                    raise _holds_itself(item)
+                if len(frames) >= room:
+                    raise _too_deep()
+                path.add(id(item))
+                frames.append((item, self.items(item)))
+                tallest.append(0)
+                break
+            else:
+                frames.pop()
+                path.discard(id(node))
+                height = tallest.pop() + 1
+                checked[id(node)] = (node, height)
+                if tallest:
+                    tallest[-1] = max(tallest[-1], height)
+        return checked[id(value)][1]
+
+    def walks(self, value: object) -> bool:
+        """Whether the check past the budget walks into ``value``: True for a container;
+        a leaf is checked by ``plain`` as conversion checks it, and left. A value whose
+        ``__class__`` read raises, or a registered scalar's or adapter's value, is left
+        unchecked"""
+        # isinstance reads __class__ through the value's __getattribute__, user code
+        if not class_reads(value):
+            return False
+        scalars = self.scalars
+        if scalars.for_value(value) is not None or scalars.adapters.for_value(value) is not None:
+            return False
+        return self.plain(value) is _CONTAINER
+
+    def items(self, value: object) -> Iterator[object]:
+        """A container's items as conversion reads them, each dict key checked by ``key``:
+        a dict through ``items()``, a subclass's own included, a dataclass's fields
+        through ``getattr``"""
+        if isinstance(value, dict):
+            for key, item in value.items():
+                self.key(key)
+                yield item
+        elif isinstance(value, (list, tuple)):
+            yield from value
+        else:
+            assert dataclasses.is_dataclass(value) and not isinstance(value, type)
+            for f in dataclasses.fields(value):
+                yield getattr(value, f.name)
+
+
+_CONTAINER = object()
+"""What ``_Jsonable.plain`` returns for a list, tuple, dict, or dataclass instance"""
+
+
+def _holds_itself(value: object) -> SchemaError:
+    return SchemaError(
+        f"a {type(value).__name__} that contains itself, which has no JSON form; "
+        "return a tree whose children are new objects, or refer to a node by its id"
+    )
+
+
+def _too_deep() -> SchemaError:
+    return SchemaError(
+        f"a value nested more than {MAX_OUTPUT_DEPTH} arrays and objects deep; "
+        "return the tree flat, such as a list of {path, parent, depth} entries in "
+        "depth-first order"
+    )
 
 
 def _external() -> SchemaError:
