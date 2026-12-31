@@ -311,24 +311,40 @@ def _scalar(target: Classified, raw: object, name: str, secret: bool) -> object:
 def _spellings(value: object) -> set[str]:
     """Every spelling of a secret field's value a message may quote, at least
     ``MIN_REDACTED`` long: its ``str`` and ``repr``, the escaped forms ``repr`` and JSON put
-    in a message, and those of each item of an array or mapping, one secret each. A boolean
-    or null has none, an item's too, nor an array of only those: a mistyped ``true`` is no
-    secret, and its ``True`` would blank every later ``True`` the run writes (#569)"""
-    if value is None:
-        return set()
-    values = [value]
-    if isinstance(value, dict):
-        values += value.values()
-    elif isinstance(value, (list, tuple)):
-        values += value
+    in a message, and those of each direct item of an array or mapping, and of each value
+    inside them at any depth that is no array or mapping itself, one secret each (#577). A
+    boolean or null has none, an item's too, nor an array of only those: a mistyped ``true``
+    is no secret, and its ``True`` would blank every later ``True`` the run writes (#569).
+    It walks without recursion, as ``json.loads`` takes a value nested past the recursion
+    limit, and each array or mapping once, as a scalar's ``parse=`` may build one that holds
+    itself. A nested array or mapping past the first level adds no spelling of its own, so
+    a deep one costs time in its size, not its size times its depth"""
+    pending: list[tuple[object, int]] = [(value, 0)]
+    seen: set[int] = set()
     spellings: set[str] = set()
-    for one in values:
-        if _no_secret(one):
+    while pending:
+        one, depth = pending.pop()
+        items = _items(one)
+        if items is not None:
+            if id(one) in seen:
+                continue
+            seen.add(id(one))
+            pending += [(item, depth + 1) for item in items]
+        if (items is not None and depth > 1) or _no_secret(one):
             continue
         for form in (str(one), repr(one)):
             if len(form) >= MIN_REDACTED:
                 spellings |= {form, repr(form)[1:-1], json.dumps(form)[1:-1]}
     return spellings
+
+
+def _items(value: object) -> list[object] | None:
+    """The items of an array or the values of a mapping; ``None`` for any other value"""
+    if isinstance(value, dict):
+        return list(value.values())
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return None
 
 
 def _no_secret(value: object) -> bool:
