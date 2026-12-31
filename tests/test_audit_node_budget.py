@@ -108,6 +108,15 @@ def _scrubbed(value: object) -> object:
     return scrub("tree", to_jsonable(value, ScalarRegistry(), base=Path("/")))
 
 
+class _PrintedSecret(str):
+    """A key scrub reads by its str, which names a secret though its text does not"""
+
+    __slots__ = ()
+
+    def __str__(self) -> str:
+        return "password"
+
+
 def _nested(value: object, depth: int) -> object:
     for _ in range(depth):
         value = [value]
@@ -124,6 +133,7 @@ def test_the_budgeted_conversion_cuts_nothing_scrub_wrote_in_full() -> None:
         {"flat": list(range(12_000))},
         [{"secret": WORD}, *range(11_000)],
         {"deep": _nested(list(range(20_000)), 34), "after": "kept"},
+        {_PrintedSecret("x"): list(range(20_000)), "after": "kept"},
     ):
         assert _audited(value) == _scrubbed(value)
     kept = _audited({"password": list(range(20_000)), "after": "kept"})

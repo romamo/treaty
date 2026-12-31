@@ -29,7 +29,7 @@ from enum import Enum, Flag
 from pathlib import Path
 from typing import Any
 
-from ._envelope import _MAX_DEPTH, CUT, UNPRINTABLE, NodeBudget, class_reads
+from ._envelope import _MAX_DEPTH, CUT, UNPRINTABLE, NodeBudget, class_reads, printed
 from ._errors import RegistrationError, SchemaError
 from ._flags import FLAG_META
 from ._out import Binary, External, out_spec, union_of
@@ -594,7 +594,8 @@ class _Jsonable:
                 # In a context, a key whose __class__ read raises is no str either (#651)
                 if (self.context and not class_reads(k)) or not isinstance(k, str):
                     raise SchemaError(f"dict keys must be str, got {type(k).__name__}")
-                if masked and not deep and secret_name(k):
+                # read by its str, as scrub reads a key: a str subclass may print otherwise
+                if masked and not deep and secret_name(printed(k)):
                     out[k] = REDACTED
                     continue
                 try:
