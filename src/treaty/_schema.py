@@ -29,11 +29,11 @@ from enum import Enum, Flag
 from pathlib import Path
 from typing import Any
 
-from ._envelope import _MAX_DEPTH, CUT, UNPRINTABLE, NodeBudget, class_reads, printed
+from ._envelope import _MAX_DEPTH, CUT, UNPRINTABLE, NodeBudget, class_reads
 from ._errors import RegistrationError, SchemaError
 from ._flags import FLAG_META
 from ._out import Binary, External, out_spec, union_of
-from ._redact import REDACTED, secret_field, secret_name
+from ._redact import REDACTED, key_name, secret_field, secret_name
 from ._refs import DEFS_KEY, DEFS_PREFIX, defs_of, free_name, rename_refs, with_defs
 from ._scalars import DATE_TEXT, DATETIME_TEXT, DECIMAL_TEXT, ScalarRegistry
 from ._types import (
@@ -594,8 +594,8 @@ class _Jsonable:
                 # In a context, a key whose __class__ read raises is no str either (#651)
                 if (self.context and not class_reads(k)) or not isinstance(k, str):
                     raise SchemaError(f"dict keys must be str, got {type(k).__name__}")
-                # read by its str, as scrub reads a key: a str subclass may print otherwise
-                if masked and not deep and secret_name(printed(k)):
+                # read by both texts of a str subclass, as scrub reads a key (#694)
+                if masked and not deep and secret_name(key_name(k)):
                     out[k] = REDACTED
                     continue
                 try:
