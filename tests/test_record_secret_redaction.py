@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from treaty import App, Batch, CliExit, Ctx, Exit, Item, NoArgs, ParseError
+from treaty._out import Binary
 from treaty._redact import redacted, replacer, scrub
 from treaty._schema import MAX_OUTPUT_DEPTH
 from treaty._values import InvalidValue
@@ -1167,6 +1168,27 @@ def test_bytes_in_a_caught_exits_data_are_redacted(text: str, fmt: str) -> None:
 
 def test_bytes_with_nothing_to_hide_stay_the_same_bytes() -> None:
     clean = b"seen ann \xff"
+    assert redacted(clean, replacer({SECRET}), cut=False, sets=True) is clean
+
+
+def binary(text: str) -> object:
+    return {"bin": Binary(f"seen {text}".encode(), "text/plain")}
+
+
+@pytest.mark.parametrize("text", [SECRET, "ann"], ids=["secret", "clean"])
+def test_a_binary_in_a_caught_exits_data_is_redacted_whole(text: str) -> None:
+    # Its bytes are written base64-encoded as plain bytes are: [REDACTED] whole when they
+    # hold a secret, never a Binary holding text the serializer can't encode
+    status, out, err = run_caught(raising(lambda _: binary(text)), "json")
+    assert status == 0, err
+    assert base64.b64encode(f"seen {SECRET}".encode()).decode() not in out + err
+    caught = json.loads(out)["data"]["caught"]["bin"]
+    if text == SECRET:
+        assert caught == "[REDACTED]"
+    else:
+        assert base64.b64decode(caught["value"]) == b"seen ann"
+        assert caught["type"] == "binary"
+    clean = Binary(b"seen ann")
     assert redacted(clean, replacer({SECRET}), cut=False, sets=True) is clean
 
 
