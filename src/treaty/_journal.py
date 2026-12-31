@@ -254,7 +254,8 @@ class Journal:
 
     def _first_entry_expired(self, now: float) -> bool:
         """Whether the live file's first entry is older than ``max_age_days``; a first line
-        with no readable timestamp counts by the file's modification time"""
+        with no readable timestamp, such as one nested too deep to decode, counts by the
+        file's modification time"""
         try:
             handle: IO[bytes] = retry_sharing_violation(lambda: self.path.open("rb"))
         except FileNotFoundError:
@@ -267,7 +268,7 @@ class Journal:
         cutoff = now - self.settings.max_age_days * _DAY
         try:
             parsed = json.loads(first)
-        except ValueError:
+        except ValueError, RecursionError:  # bad JSON, or nested past the stack
             return written < cutoff
         when = entry_time(parsed) if isinstance(parsed, dict) else None
         stamp = written if when is None else when.timestamp()
