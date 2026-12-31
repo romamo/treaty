@@ -5,7 +5,7 @@ written ``[REDACTED]``, and so does one whose ``__str__`` names the secret inste
 
 import io
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -143,6 +143,76 @@ def test_ordinary_context_keys_print_as_before_on_both_stderr_paths() -> None:
         "plain": "ok",
         "n": {"token": "[REDACTED]", "k": 2},
     }
+
+
+def warn_app(context: dict[Any, object]) -> App:
+    app = App("probe", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> dict[str, bool]:
+        ctx.warn("NAMED", "w", **context)
+        return {"ok": True}
+
+    @app.command("tail", description="Tail", danger_level="safe", exit_codes=(), streaming=True)
+    def tail(args: NoArgs, ctx: Ctx) -> Iterator[dict[str, bool]]:
+        ctx.warn("NAMED", "w", **context)
+        yield {"ok": True}
+
+    return app
+
+
+def _warning_line(context: dict[Any, object], argv: list[str]) -> str:
+    err = io.StringIO()
+    warn_app(context).run(
+        [*argv, "--format", "ndjson"],
+        stdin=io.StringIO(),
+        stdout=io.StringIO(),
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    return err.getvalue()
+
+
+WARN_ARGVS = [["go"], ["tail", "--stream"]]
+
+
+def test_a_str_subclass_warning_key_secret_by_either_text_is_redacted_on_the_ndjson_line() -> None:
+    # The key is judged by both texts before json_safe writes it by its str (#733)
+    for argv in WARN_ARGVS:
+        for context, expected in NDJSON_CONTEXTS:
+            err = _warning_line(context, argv)
+            assert WORD not in err, (argv, context)
+            assert json.loads(err)["context"] == expected, (argv, context)
+
+
+def test_a_warning_key_whose_str_raises_is_unprintable_and_masked_on_the_ndjson_line() -> None:
+    err = _warning_line({Unprintable("password"): WORD}, ["go"])
+    assert json.loads(err) == {
+        "code": "NAMED",
+        "message": "w",
+        "context": {"[UNPRINTABLE]": "[REDACTED]"},
+    }
+
+
+def test_ordinary_and_harmless_warning_keys_print_as_before_on_the_ndjson_line() -> None:
+    context: dict[Any, object] = {
+        "password": WORD,
+        Disguised("label"): "ok",
+        "n": {"token": 1, Disguised("k"): 2},
+    }
+    for argv in WARN_ARGVS:
+        assert json.loads(_warning_line(context, argv))["context"] == {
+            "password": "[REDACTED]",
+            "x": "ok",
+            "n": {"token": "[REDACTED]", "x": 2},
+        }
+
+
+def test_the_envelope_warning_keeps_a_disguised_key_value() -> None:
+    # stdout is not redacted by name (REQ-F-034): the envelope's context is as before
+    envelope = warn_app({Disguised("password"): WORD}).call("go", {})
+    assert envelope.warnings[0].context == {"x": WORD}
 
 
 class Refusing:
