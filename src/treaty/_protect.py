@@ -29,6 +29,7 @@ from enum import Enum
 from typing import Any
 
 from ._adapters import OutputAdapters, branch
+from ._envelope import class_reads
 from ._errors import RegistrationError
 from ._out import arrange, data_path, is_binary, out_spec, pick, sorted_indices, union_of
 from ._redact import public_key_name, secret_field
@@ -141,18 +142,20 @@ def shape_of(
     has no shape, and serializing it reports the cycle (#631); a value shared by two
     branches is no cycle and keeps its shape in both. ``depth`` counts the containers
     above ``value``: one past ``MAX_OUTPUT_DEPTH`` has no shape either, and serializing
-    it refuses the depth (#639)."""
+    it refuses the depth (#639). A value whose ``__class__`` read raises, which
+    ``isinstance`` would read through user code, has none, and serializing it refuses it
+    (#755)."""
     kind = type(value)
     if dataclasses.is_dataclass(kind) or adapters.for_type(kind) is not None:
         return kind
-    if id(value) in open_ or depth >= MAX_OUTPUT_DEPTH:
+    if id(value) in open_ or depth >= MAX_OUTPUT_DEPTH or not class_reads(value):
         return object
     pairs: list[tuple[str | int, object]]
     if isinstance(value, (list, tuple)):
         pairs = list(enumerate(value))
     elif isinstance(value, Mapping):
         # A key that is not text has no single JSON spelling to find it by
-        pairs = [(k, v) for k, v in value.items() if isinstance(k, str)]
+        pairs = [(k, v) for k, v in value.items() if class_reads(k) and isinstance(k, str)]
     else:
         return object
     inside = open_ | {id(value)}
