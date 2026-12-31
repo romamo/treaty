@@ -2065,6 +2065,19 @@ def test_an_entry_too_deep_to_write_is_skipped_with_the_unreadable_lines(tmp_pat
     assert warning["code"] == "AUDIT_LINES_UNREADABLE" and warning["context"]["count"] == 1
 
 
+def test_a_line_too_deep_to_decode_is_skipped_with_the_unreadable_lines(tmp_path: Path) -> None:
+    """A line deep enough that decoding it overflows the stack: counted, not a crash (#703)"""
+    old_entry(tmp_path, args={"n": 1})
+    with log_file(tmp_path).open("a") as handle:
+        handle.write("[" * 200_000 + "]" * 200_000 + "\n")
+    old_entry(tmp_path, args={"n": 2})
+    code, lines = query(tmp_path, [])
+    assert code == 0
+    assert [e["args"] for e in events(lines)] == [{"n": 1}, {"n": 2}]
+    (warning,) = lines[-1]["warnings"]
+    assert warning["code"] == "AUDIT_LINES_UNREADABLE" and warning["context"]["count"] == 1
+
+
 def test_an_entry_nested_hundreds_deep_is_read_back_whole(tmp_path: Path) -> None:
     """Within what treaty writes, the redaction walk fits under the recursion limit"""
     nested: dict[str, object] = {"password": "plain"}
