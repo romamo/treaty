@@ -14,6 +14,7 @@ import re
 import sys
 import threading
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from enum import Enum
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import cast
 
@@ -416,11 +417,72 @@ def _described(value: int) -> str:
     return describe_number(value)
 
 
+class JudgedKey(str):
+    """A context key ``json_safe`` already wrote as text, which keeps the secret name the
+    key it was made from had by its other text (#724): a ``str`` subclass holding
+    ``password`` whose ``__str__`` returns ``x``, or raises. Written as its text, judged
+    by ``name``"""
+
+    name: str
+
+    def __new__(cls, text: str, name: str) -> JudgedKey:
+        new = super().__new__(cls, text)
+        new.name = name
+        return new
+
+    def __reduce__(self) -> tuple[type[JudgedKey], tuple[str, str]]:
+        # copy and pickle remake it from both texts: str's own passes only the first
+        return JudgedKey, (str(self), self.name)
+
+
+def judged_keys(raw: object, safe: object) -> object:
+    """``safe``, ``raw`` as ``json_safe`` and the redaction made it, with each key a ``str``
+    subclass's text turned into a ``JudgedKey`` where ``key_name`` finds a secret name in
+    the key it was made from and not in its text, at any depth both are dicts or lists,
+    so the stderr lines still mask its value (#724). ``json_safe`` writes one entry per
+    entry, in order, so the two are walked side by side; ``safe`` is already cut where the
+    envelope cuts it, so the walk goes no deeper. Any container ``json_safe`` walks is
+    walked: a ``Mapping``, a list, tuple or set subclass, an enum member's value. Other
+    keys and values stay as they are"""
+    if type(safe) is not dict and type(safe) is not list:
+        return safe
+    # Only a container json_safe walked became a dict or list, so raw is no str or number
+    if isinstance(raw, Enum):
+        return judged_keys(raw.value, safe)
+    if type(safe) is dict and isinstance(raw, Mapping):
+        entries = list(cast(Mapping[object, object], raw).items())
+        if len(entries) == len(safe):
+            return {
+                _judged_key(rk, sk): judged_keys(rv, sv)
+                for (rk, rv), (sk, sv) in zip(entries, safe.items(), strict=True)
+            }
+    # A set too: a hashable Mapping inside one is written as a dict in a list, in the
+    # order a second pass over the same set reads it
+    if type(safe) is list and isinstance(raw, (list, tuple, set, frozenset)):
+        items = list(cast(Collection[object], raw))
+        if len(items) == len(safe):
+            return [judged_keys(rv, sv) for rv, sv in zip(items, safe, strict=True)]
+    return safe
+
+
+def _judged_key(raw: object, written: object) -> object:
+    # type(), not isinstance: that reads __class__, user code that may raise (#651)
+    if type(raw) is str or not issubclass(type(raw), str) or not isinstance(written, str):
+        return written
+    name = key_name(raw)
+    if secret_name(name) and not secret_name(written):
+        return JudgedKey(written, name)
+    return written
+
+
 def key_name(key: object) -> str:
     """A mapping key as the text a secret name is read from: its ``str``, or, for a ``str``
     subclass whose own ``__str__`` returns other text, the text ``json.dumps`` writes for
     it when only that one names a secret (#694). So the key is a secret name when either
-    text is one, and no ``__str__`` of the author's unmasks it"""
+    text is one, and no ``__str__`` of the author's unmasks it. A ``JudgedKey`` by the
+    name it kept (#724)"""
+    if type(key) is JudgedKey:
+        return key.name
     if isinstance(key, int) and not isinstance(key, bool) and _unspellable(key):
         return _described(key)
     text = printed(key)
