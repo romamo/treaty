@@ -93,6 +93,16 @@ def test_an_object_whose_text_holds_a_secret_sorts_by_its_redacted_text(secret: 
     assert shown == {"tags": ["[REDACTED]", "alpha", "kilo"]}
 
 
+def test_a_str_subclass_item_sorts_by_its_own_characters_not_its_str() -> None:
+    class Loud(str):
+        __slots__ = ()
+
+        def __str__(self) -> str:
+            raise AssertionError("a set item's own __str__ ran")
+
+    assert json_safe({Loud("kilo"), "alpha", 1.5}) == [1.5, "alpha", "kilo"]
+
+
 @dataclass(frozen=True, slots=True)
 class TagArgs:
     token: str = Flag(default="", secret=True, description="API token")

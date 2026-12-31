@@ -20,7 +20,9 @@ from ._envelope import (
     CUT,
     UNPRINTABLE,
     NodeBudget,
+    SetItems,
     printed,
+    set_order,
     strip_7bit_escapes,
     strip_escapes,
 )
@@ -160,7 +162,7 @@ def _redacted(
             redact,
         )
     if isinstance(value, list):
-        return [_redacted(v, redact, inner, cut, sets, budget) for v in value]
+        return _listed(value, [_redacted(v, redact, inner, cut, sets, budget) for v in value])
     if isinstance(value, (set, frozenset)):
         items = list(value)
         new = [_redacted(v, redact, inner, cut, sets, budget) for v in items]
@@ -175,6 +177,15 @@ def _redacted(
 
 
 _CONTAINERS = (dict, list, tuple, set, frozenset)
+
+
+def _listed(value: list[object], items: list[object]) -> list[object]:
+    """A list's redacted ``items``. A set ``json_safe`` wrote is sorted again: it sorted the
+    items by their text before a secret in one was replaced, so where ``[REDACTED]`` sits
+    would tell where the secret sorts (#607)"""
+    if type(value) is SetItems:
+        return SetItems(sorted(items, key=set_order))
+    return items
 
 
 def _set(value: set[object] | frozenset[object], old: list[object], items: list[object]) -> object:
@@ -375,7 +386,7 @@ def _scrub(
     if isinstance(value, dict):
         return _scrub_fields(value, redact, inner, cut, budget)
     if isinstance(value, list):
-        return [_scrub("", v, redact, inner, cut, budget) for v in value]
+        return _listed(value, [_scrub("", v, redact, inner, cut, budget) for v in value])
     if isinstance(value, (set, frozenset)):
         items = list(value)
         return _set(value, items, [_scrub("", v, redact, inner, cut, budget) for v in items])
