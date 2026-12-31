@@ -223,6 +223,40 @@ def test_an_exits_context_refused_as_invalid_exit_names_no_data_path() -> None:
     assert error["context"] == {"command": "get"}
 
 
+@pytest.mark.parametrize(
+    ("data", "context", "message"),
+    [
+        # #778: a refusal of the context says the value was in the context
+        (
+            {"ok": 1},
+            {"v": [1, float("nan")]},
+            "Command get raised NOT_FOUND with a value in its context that has no JSON form: "
+            "nan is not a finite number, and JSON has no NaN or Infinity.",
+        ),
+        # The data's refusal keeps its text
+        (
+            {"v": [1, float("nan")]},
+            {},
+            "Command get raised NOT_FOUND with nan is not a finite number, and JSON has no NaN "
+            "or Infinity.",
+        ),
+    ],
+)
+def test_an_exits_invalid_exit_message_says_whether_the_context_held_the_value(
+    data: dict[str, object], context: dict[str, object], message: str
+) -> None:
+    app = App("taxctl", version="1.0.0")
+
+    @app.command("get", description="Get", danger_level="safe", exit_codes=("NOT_FOUND",))
+    def get(args: NoArgs, ctx: Ctx) -> dict[str, object]:
+        raise Exit.NOT_FOUND("missing", data=data, context=context)
+
+    code, envelopes = run(app, ["get"])
+    error = envelopes[-1]["error"]
+    assert code == 1 and isinstance(error, dict) and error["code"] == "INVALID_EXIT"
+    assert error["message"] == message
+
+
 def test_an_exits_data_key_that_is_a_secret_value_is_redacted_in_its_path() -> None:
     app = App("taxctl", version="1.0.0")
 
