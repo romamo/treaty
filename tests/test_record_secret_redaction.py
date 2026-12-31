@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from treaty import App, Batch, CliExit, Ctx, Exit, Item, NoArgs, ParseError
-from treaty._redact import redacted, replacer, scrub
+from treaty._redact import redacted, replacer, scrub, scrub_fields
 from treaty._schema import MAX_OUTPUT_DEPTH
 from treaty._values import InvalidValue
 
@@ -1088,3 +1088,221 @@ def test_a_path_whose_text_says_it_equals_anything_is_still_redacted(fmt: str) -
     status, out, err = run_caught(raising(lambda _: {"at": Agreeable(f"/tmp/{SECRET}")}), fmt)
     assert status == 0, err
     assert SECRET not in out + err
+
+
+class Sly:
+    """A value whose ``__class__`` read raises, so ``isinstance`` on it raises too"""
+
+    def __getattribute__(self, name: str) -> object:
+        if name == "__class__":
+            raise RuntimeError("sly")
+        return object.__getattribute__(self, name)
+
+
+@dataclass(frozen=True, slots=True)
+class Unsecret:
+    """A record with no secret-named field, whose Exit's data is never redacted"""
+
+    user: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT("revoked", code="TOKEN_REVOKED", data={"sly": Sly()})
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_caught_exits_value_whose_class_read_raises_is_answered_as_unredacted(fmt: str) -> None:
+    # The redaction walk leaves it as it is: the run answers it as it does the same value
+    # with no secret to redact, never with an error raised in the walk
+    status, out, err = run_caught(raising(lambda _: {"sly": Sly()}), fmt)
+    clean_out, clean_err = io.StringIO(), io.StringIO()
+    clean_status = caught_app(Unsecret).run(
+        ["count", "--format", fmt],
+        stdin=io.StringIO(json.dumps({"user": "ann"}) + "\n"),
+        stdout=clean_out,
+        stderr=clean_err,
+        env={},
+        isatty=False,
+    )
+    assert status == clean_status
+    assert err == clean_err.getvalue()
+    if fmt == "json":
+        assert json.loads(out)["error"] == json.loads(clean_out.getvalue())["error"]
+
+
+def run_picked(fmt: str) -> tuple[int, str, str]:
+    """A record raising an Exit whose data holds a ``Sly`` beside a secret, caught by a
+    handler that returns the secret's entry alone"""
+    app = App("picked", version="1.0.0")
+    record = raising(lambda text: {"sly": Sly(), "note": f"seen {text}"})
+
+    @app.command("count", description="Count logins", danger_level="safe",
+                 exit_codes=("CONFLICT",), stdin_records=record)  # fmt: skip
+    def count(args: NoArgs, ctx: Ctx) -> dict[str, object]:
+        try:
+            for _ in ctx.stdin_records:
+                pass
+        except CliExit as exc:
+            assert isinstance(exc.data, dict)
+            return {"note": exc.data["note"]}
+        return {}
+
+    out, err = io.StringIO(), io.StringIO()
+    stdin = json.dumps({"user": "ann", "api_token": SECRET}) + "\n"
+    status = app.run(
+        ["count", "--format", fmt],
+        stdin=io.StringIO(stdin),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    return status, out.getvalue(), err.getvalue()
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_caught_exits_data_beside_a_value_whose_class_read_raises_is_redacted(fmt: str) -> None:
+    # The handler gets the Exit, its other values redacted
+    status, out, err = run_picked(fmt)
+    assert status == 0, err
+    assert SECRET not in out + err
+    if fmt == "json":
+        assert json.loads(out)["data"] == {"note": "seen [REDACTED]"}
+    else:
+        assert "note: seen [REDACTED]" in out
+
+
+@pytest.mark.parametrize("cut", [True, False])
+@pytest.mark.parametrize("serial", [None, lambda v: v], ids=["plain", "serial"])
+def test_redacted_leaves_a_value_whose_class_read_raises_as_it_is(
+    cut: bool, serial: Callable[[object], object] | None
+) -> None:
+    sly = Sly()
+    shown = redacted(
+        {"sly": sly, "note": f"seen {SECRET}"}, replacer({SECRET}), cut=cut, serial=serial
+    )
+    assert isinstance(shown, dict)
+    assert shown["sly"] is sly
+    assert shown["note"] == "seen [REDACTED]"
+
+
+def run_keyed(**raised: Callable[[str], dict[object, object]]) -> tuple[int, str, str]:
+    """A record raising an Exit whose ``data`` or ``context`` holds a ``Sly``, caught by a
+    handler that returns the data's ``note`` entry, if any"""
+    app = App("keyed", version="1.0.0")
+
+    @dataclass(frozen=True, slots=True)
+    class Keyed:
+        user: str
+        api_token: str
+
+        def __post_init__(self) -> None:
+            built = {name: make(self.api_token) for name, make in raised.items()}
+            raise Exit.CONFLICT("revoked", code="TOKEN_REVOKED", **built)  # type: ignore[arg-type]
+
+    @app.command("count", description="Count logins", danger_level="safe",
+                 exit_codes=("CONFLICT",), stdin_records=Keyed)  # fmt: skip
+    def count(args: NoArgs, ctx: Ctx) -> dict[str, object]:
+        try:
+            for _ in ctx.stdin_records:
+                pass
+        except CliExit as exc:
+            return {"note": exc.data["note"] if isinstance(exc.data, dict) else None}
+        return {}
+
+    out, err = io.StringIO(), io.StringIO()
+    status = app.run(
+        ["count", "--format", "json"],
+        stdin=io.StringIO(json.dumps({"user": "ann", "api_token": SECRET}) + "\n"),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    return status, out.getvalue(), err.getvalue()
+
+
+def test_a_caught_exits_data_keyed_by_a_value_whose_class_read_raises_is_redacted() -> None:
+    # The key is left as it is, as a value is, and the handler gets the Exit
+    status, out, err = run_keyed(data=lambda text: {Sly(): "x", "note": f"seen {text}"})
+    assert status == 0, err
+    assert SECRET not in out + err
+    assert json.loads(out)["data"] == {"note": "seen [REDACTED]"}
+    sly = Sly()
+    shown = redacted({sly: "x"}, replacer({SECRET}), cut=False, sets=True)
+    assert isinstance(shown, dict)
+    assert list(shown) == [sly]
+
+
+@pytest.mark.parametrize(
+    "context",
+    [lambda text: {"sly": Sly(), "note": text}, lambda text: {Sly(): "x", "note": text}],
+    ids=["value", "key"],
+)
+def test_a_caught_exits_context_holding_a_value_whose_class_read_raises_is_scrubbed(
+    context: Callable[[str], dict[object, object]],
+) -> None:
+    # The record's context is scrubbed with the value left as it is, so the handler gets
+    # the Exit, as it does from a record with no secret field
+    status, out, err = run_keyed(context=context)
+    assert status == 0, err
+    assert SECRET not in out + err
+    assert json.loads(out)["data"] == {"note": None}
+    sly = Sly()
+    assert scrub_fields({"sly": sly})["sly"] is sly
+    assert list(scrub_fields({sly: "x"})) == [sly]
+
+
+class SlyText(str):
+    """Text whose ``__class__`` read raises: ``isinstance(v, str)`` still holds without it"""
+
+    __slots__ = ()
+
+    def __getattribute__(self, name: str) -> object:
+        if name == "__class__":
+            raise RuntimeError("sly")
+        return str.__getattribute__(self, name)
+
+
+class SlyNumber(int):
+    """A number whose ``__class__`` read raises"""
+
+    __slots__ = ()
+
+    def __getattribute__(self, name: str) -> object:
+        if name == "__class__":
+            raise RuntimeError("sly")
+        return int.__getattribute__(self, name)
+
+
+PIN_SECRET = "98765432"
+
+
+@pytest.mark.parametrize("cut", [True, False])
+def test_text_whose_class_read_raises_is_still_redacted(cut: bool) -> None:
+    # Dispatched by its type, never left as it is with a secret in it (#743)
+    hide = replacer({SECRET, PIN_SECRET})
+    shown = redacted(
+        {"note": SlyText(f"seen {SECRET}"), "pin": SlyNumber(PIN_SECRET)}, hide, cut=cut
+    )
+    assert shown == {"note": "seen [REDACTED]", "pin": "[REDACTED]"}
+    scrubbed = scrub_fields({"note": SlyText(f"seen {SECRET}"), "pin": SlyNumber(PIN_SECRET)}, hide)
+    assert scrubbed == {"note": "seen [REDACTED]", "pin": "[REDACTED]"}
+
+
+def test_a_key_whose_class_read_raises_is_still_redacted() -> None:
+    hide = replacer({SECRET})
+    assert list(redacted({SlyText(SECRET): "x"}, hide, cut=False, sets=True)) == ["[REDACTED]"]
+    assert list(scrub_fields({SlyText(SECRET): "x"}, hide)) == ["[REDACTED]"]
+    # Judged by its name as any text key is
+    assert scrub_fields({SlyText("api_token"): "hunter22"}) == {"api_token": "[REDACTED]"}
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_caught_exits_text_whose_class_read_raises_is_redacted(fmt: str) -> None:
+    status, out, err = run_caught(raising(lambda text: {"note": SlyText(f"seen {text}")}), fmt)
+    assert status == 0, err
+    assert SECRET not in out + err
+    if fmt == "json":
+        assert json.loads(out)["data"]["caught"] == {"note": "seen [REDACTED]"}
+    else:
+        assert "caught.note: seen [REDACTED]" in out

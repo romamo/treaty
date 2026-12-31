@@ -15,13 +15,14 @@ import sys
 import threading
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
-from typing import cast
+from typing import TypeIs, cast
 
 from ._envelope import (
     _MAX_DEPTH,
     CUT,
     UNPRINTABLE,
     NodeBudget,
+    class_reads,
     printed,
     strip_7bit_escapes,
     strip_escapes,
@@ -168,21 +169,24 @@ def _redacted(
         # At the value's own depth, as the serializer converts the form
         new = _redacted(form, redact, path, cut, sets, budget, serial)
         return value if _kept(new, form) else new
-    if isinstance(value, str):
+    # isinstance reads __class__ through the value's __getattribute__, user code (#651):
+    # one whose read raises is told by its type instead (#743)
+    reads = class_reads(value)
+    if _is(value, str, reads):
         return redact(value)
-    if isinstance(value, PurePath):
+    if _is(value, PurePath, reads):
         return _path(value, redact, sets)
-    if not isinstance(value, _CONTAINERS):
+    if not _any_of(value, _CONTAINERS, reads):
         dataclass = sets and _is_dataclass(value)
         if dataclass is None:
             return REDACTED
         if not dataclass:
-            return _number(value, redact)
+            return _number(value, redact, reads)
     # Checked before a dataclass is entered too, so a chain of them is walked no deeper
     # than treaty writes (#691)
     if not cut and len(path) >= _output_depth():
         return _unwritten(value)
-    if not isinstance(value, _CONTAINERS):
+    if not _any_of(value, _CONTAINERS, reads):
         within = _entered(value, path)
         if within is None:
             return value
@@ -199,29 +203,43 @@ def _redacted(
     inner = _entered(value, path)
     if inner is None:
         return value if sets else CYCLE
-    if isinstance(value, dict):
+    if _is(value, dict, reads):
         # A list, not a generator: one frame per level, so a value as deep as treaty
         # writes is walked under the recursion limit
         entries = [
             (k, _redacted(v, redact, inner, cut, sets, budget, serial)) for k, v in value.items()
         ]
         return _keyed(entries, redact)
-    if isinstance(value, list):
+    if _is(value, list, reads):
         return [_redacted(v, redact, inner, cut, sets, budget, serial) for v in value]
-    if isinstance(value, (set, frozenset)):
+    if _is(value, set, reads) or _is(value, frozenset, reads):
         items = list(value)
         new = [_redacted(v, redact, inner, cut, sets, budget, serial) for v in items]
         kept = _kept_set(value, new) if sets and not _kept(new, items) else None
         return _set(value, items, new) if kept is None else kept
-    old = _items(value)
+    rest = cast(tuple[object, ...], value)
+    old = _items(rest)
     if old is None:
         return REDACTED
-    if _field_names(value):  # rebuilt by _make in storage order, as _scrub reads it (#602)
-        old = list(tuple.__iter__(value))
-    return _tuple(value, old, [_redacted(v, redact, inner, cut, sets, budget, serial) for v in old])
+    if _field_names(rest):  # rebuilt by _make in storage order, as _scrub reads it (#602)
+        old = list(tuple.__iter__(rest))
+    return _tuple(rest, old, [_redacted(v, redact, inner, cut, sets, budget, serial) for v in old])
 
 
 _CONTAINERS = (dict, list, tuple, set, frozenset)
+
+
+def _is[T](value: object, kind: type[T], reads: bool) -> TypeIs[T]:
+    """``isinstance(value, kind)``, which reads ``value.__class__`` when its type is no
+    ``kind``; for a value whose read raises (``reads`` False), the same test by ``type()``,
+    which reads nothing of the value. So such a value is still redacted as its type says,
+    a ``str`` subclass's secret included (#743)"""
+    return isinstance(value, kind) if reads else issubclass(type(value), kind)
+
+
+def _any_of(value: object, kinds: tuple[type, ...], reads: bool) -> bool:
+    """``_is`` of any of ``kinds``"""
+    return isinstance(value, kinds) if reads else issubclass(type(value), kinds)
 
 
 def _is_dataclass(value: object) -> bool | None:
@@ -331,12 +349,13 @@ def _kept(new: object, old: object) -> bool:
     walk follows ``new``, whose cycles are cut, so a cyclic ``old`` ends it too (#580)"""
     if new is old:
         return True
-    if isinstance(old, str):
+    reads = class_reads(old)
+    if _is(old, str, reads):
         return type(new) is str and str.__eq__(new, old) is True
-    if isinstance(old, list) or type(old) is tuple:
-        kind = list if isinstance(old, list) else tuple
+    if _is(old, list, reads) or type(old) is tuple:
+        kind = list if _is(old, list, reads) else tuple
         return type(new) is kind and len(new) == len(old) and all(map(_kept, new, old, strict=True))
-    if isinstance(old, dict):
+    if _is(old, dict, reads):
         return (
             type(new) is dict
             and len(new) == len(old)
@@ -348,22 +367,23 @@ def _kept(new: object, old: object) -> bool:
     return False
 
 
-def _number(value: object, redact: Callable[[str], str]) -> object:
+def _number(value: object, redact: Callable[[str], str], reads: bool = True) -> object:
     """``[REDACTED]`` for a number whose decimal spelling holds a secret spelling, as an
     ``int`` secret flag's is once it is at least the minimum length; any other value as it
     is. Equal numbers match: 987654.0 is the secret 987654. So does a number the secret's
     text is part of, as it is in a string: -987654 and 9876540 hand out the secret 987654.
-    A bool is no number here: ``True`` is not the secret 1"""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    A bool is no number here: ``True`` is not the secret 1. ``reads`` False for a value whose
+    ``__class__`` read raises: told by its type (``_is``)"""
+    if _is(value, bool, reads) or not _any_of(value, (int, float), reads):
         return value
-    if isinstance(value, int) and _unspellable(value):
+    if _is(value, int, reads) and _unspellable(value):
         # str() refuses it, and no secret flag holds one that long: written as the
         # envelope writes it (#626)
         return _described(value)
     spellings = {str(value)}
-    if isinstance(value, float) and value.is_integer():
+    if _is(value, float, reads) and value.is_integer():
         spellings.add(str(int(value)))
-    elif isinstance(value, int) and abs(value) <= _EXACT_FLOAT:
+    elif _is(value, int, reads) and abs(value) <= _EXACT_FLOAT:
         spellings.add(str(float(value)))
     if any(redact(spelling) != spelling for spelling in spellings):
         return REDACTED
@@ -421,7 +441,10 @@ def key_name(key: object) -> str:
     subclass whose own ``__str__`` returns other text, the text ``json.dumps`` writes for
     it when only that one names a secret (#694). So the key is a secret name when either
     text is one, and no ``__str__`` of the author's unmasks it"""
-    if isinstance(key, int) and not isinstance(key, bool) and _unspellable(key):
+    # isinstance reads __class__, user code (#651): one whose read raises is told by its
+    # type (#743)
+    reads = class_reads(key)
+    if _is(key, int, reads) and not _is(key, bool, reads) and _unspellable(key):
         return _described(key)
     text = printed(key)
     # type(), not isinstance: that reads __class__, user code that may raise (#651)
@@ -443,10 +466,14 @@ def _keyed(
     ``[UNPRINTABLE]`` when its ``__str__`` raises (#585)"""
     shown: dict[object, object] = {}
     for key, value in items:
-        if isinstance(key, str):
-            new: object = redact(key)
-        elif isinstance(key, (int, float)):
-            new = _number(key, redact)
+        # isinstance reads __class__, user code (#651): one whose read raises is told by
+        # its type (#743)
+        reads = class_reads(key)
+        new: object
+        if _is(key, str, reads):
+            new = redact(key)
+        elif _any_of(key, (int, float), reads):
+            new = _number(key, redact, reads)
         else:
             text = printed(key)
             # one whose __str__ raises is its placeholder, so a second one is suffixed
@@ -491,39 +518,42 @@ def _scrub(
         return REDACTED
     if budget.spent():
         return CUT
-    if isinstance(value, str):
+    # As in _redacted: one whose __class__ read raises is told by its type (#743)
+    reads = class_reads(value)
+    if _is(value, str, reads):
         return redact(value)
-    if isinstance(value, PurePath):
+    if _is(value, PurePath, reads):
         return _path(value, redact, sets=False)
-    if not isinstance(value, _CONTAINERS):
-        return _number(value, redact)
+    if not _any_of(value, _CONTAINERS, reads):
+        return _number(value, redact, reads)
     if not cut and len(path) >= _output_depth():
         return _unwritten(value)
     inner = _entered(value, path)
     if inner is None:
         return CYCLE
-    if isinstance(value, dict):
+    if _is(value, dict, reads):
         # Built here, not by _scrub_fields: one frame per level, so a value as deep as
         # treaty writes is walked under the recursion limit
         entries = [
             (k, _scrub(key_name(k), v, redact, inner, cut, budget)) for k, v in value.items()
         ]
         return _keyed(entries, redact)
-    if isinstance(value, list):
+    if _is(value, list, reads):
         return [_scrub("", v, redact, inner, cut, budget) for v in value]
-    if isinstance(value, (set, frozenset)):
+    if _is(value, set, reads) or _is(value, frozenset, reads):
         items = list(value)
         return _set(value, items, [_scrub("", v, redact, inner, cut, budget) for v in items])
     # its shape stays, as redacted's does (#562, #568); a namedtuple's items are read under
     # their field names, as a mapping's values are under their keys (#574)
-    old = _items(value)
+    rest = cast(tuple[object, ...], value)
+    old = _items(rest)
     if old is None:
         return REDACTED
-    names = _field_names(value)
+    names = _field_names(rest)
     if names:  # named in storage order, whatever order its own __iter__ yields (#602)
-        old = list(tuple.__iter__(value))
+        old = list(tuple.__iter__(rest))
     return _tuple(
-        value,
+        rest,
         old,
         [
             _scrub(names[i] if i < len(names) else "", v, redact, inner, cut, budget)
