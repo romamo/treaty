@@ -4267,6 +4267,29 @@ def _logged_context(
     return None if logged == shown else logged
 
 
+def _judged_items(errors: Sequence[Mapping[str, object]], code: str) -> list[object]:
+    """An error's ``errors`` as its ``--format ndjson`` line on stderr writes them: each
+    item's context judged as the error's own is, by both texts of each key at any depth,
+    before ``json_safe`` writes a key by its ``str`` (REQ-F-034, #737). An item's code, or
+    the error's when it has none, decides which of treaty's own name fields stay"""
+    judged: list[object] = []
+    for item in errors:
+        context = item.get("context")
+        if isinstance(context, Mapping):
+            owner = item.get("code", code)
+            item = {
+                **item,
+                "context": {
+                    raw: value
+                    if (owner, _context_key(raw)) in NAME_CONTEXT
+                    else scrub(_context_name(raw), value)
+                    for raw, value in context.items()
+                },
+            }
+        judged.append(json_safe(dict(item)))
+    return judged
+
+
 def _judged_warning(
     warning: WarningDetail, logged: Mapping[str, object] | None
 ) -> dict[str, object]:
@@ -8272,6 +8295,9 @@ class _Run:
                     key: value if (error.code, key) in NAME_CONTEXT else scrub(key, value)
                     for key, value in judged.items()
                 }
+            if error.errors is not None:
+                # Each item's context, as the error's own is (#737)
+                reported["errors"] = _judged_items(error.errors, error.code)
             error_line = {"error": reported}
             line = json.dumps(error_line, separators=(",", ":"), sort_keys=True)
             self.err.write(line + "\n")
