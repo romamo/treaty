@@ -1192,6 +1192,17 @@ def test_a_binary_in_a_caught_exits_data_is_redacted_whole(text: str) -> None:
     assert redacted(clean, replacer({SECRET}), cut=False, sets=True) is clean
 
 
+def test_a_binarys_content_type_in_a_caught_exits_data_is_still_redacted() -> None:
+    # Its content_type is written beside its bytes, so it is redacted as a field still
+    typed = {"bin": Binary(b"seen ann", f"text/{SECRET}")}
+    status, out, err = run_caught(raising(lambda _: typed), "json")
+    assert status == 0, err
+    assert SECRET not in out + err
+    caught = json.loads(out)["data"]["caught"]["bin"]
+    assert caught["content_type"] == "text/[REDACTED]"
+    assert base64.b64decode(caught["value"]) == b"seen ann"
+
+
 PIN = 98765432
 
 
