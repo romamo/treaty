@@ -204,6 +204,51 @@ def test_unreadable_output_data_still_fails() -> None:
     assert "[UNPRINTABLE]" not in out.getvalue()
 
 
+class Spooked(type):
+    """A metaclass whose attribute lookup raises: the dataclass check reads the class"""
+
+    def __getattribute__(cls, name: str) -> object:
+        raise RuntimeError("spooked")
+
+
+class Ghost(metaclass=Spooked):
+    pass
+
+
+def test_output_data_whose_type_cant_be_read_is_refused_not_a_crash() -> None:
+    # Its class's lookup is user code (#709): the value is refused as one the serializer
+    # can't write, never a HANDLER_CRASHED
+    app = App("probe", version="1.0.0")
+
+    @app.command("get", description="Get", danger_level="safe", exit_codes=())
+    def get(args: NoArgs, ctx: Ctx) -> dict[str, object]:
+        return {"v": Ghost()}
+
+    out = io.StringIO()
+    code = app.run(
+        ["get"], stdin=io.StringIO(), stdout=out, stderr=io.StringIO(), env={}, isatty=False
+    )
+    error = json.loads(out.getvalue())["error"]
+    assert code != 0
+    assert error["code"] != "HANDLER_CRASHED"
+    assert "attribute lookup raises" in error["message"]
+
+
+def test_a_declared_exit_with_a_context_value_whose_type_cant_be_read() -> None:
+    app = App("probe", version="1.0.0")
+
+    @app.command("get", description="Get", danger_level="safe", exit_codes=("NOT_FOUND",))
+    def get(args: NoArgs, ctx: Ctx) -> dict[str, bool]:
+        raise Exit.NOT_FOUND("missing", context={"v": Ghost(), "ok": 1})
+
+    out = io.StringIO()
+    code = app.run(
+        ["get"], stdin=io.StringIO(), stdout=out, stderr=io.StringIO(), env={}, isatty=False
+    )
+    assert code == FrameworkCode.NOT_FOUND
+    assert json.loads(out.getvalue())["error"]["context"] == {"v": "[UNPRINTABLE]", "ok": 1}
+
+
 def test_an_interrupt_from_str_still_propagates() -> None:
     with pytest.raises(KeyboardInterrupt):
         json_safe(Interrupting())

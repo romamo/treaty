@@ -829,3 +829,75 @@ def test_a_list_that_holds_itself_and_a_secret_is_refused_as_a_clean_one(fmt: st
     assert SECRET not in out + err
     assert "[CYCLE]" not in out + err
     assert status == clean_status != 0
+
+
+class Spooked(type):
+    """A metaclass whose attribute lookup raises: the dataclass check reads the class"""
+
+    def __getattribute__(cls, name: str) -> object:
+        raise RuntimeError("spooked")
+
+
+class Ghost(metaclass=Spooked):
+    pass
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_caught_exits_value_whose_type_cant_be_read_is_written_redacted(fmt: str) -> None:
+    # Its type can't be told, so it is written as [REDACTED], as a dataclass whose field
+    # read raises is, and the run is no HANDLER_CRASHED
+    status, out, err = run_caught(raising(lambda _: {"ghost": Ghost()}), fmt)
+    assert status == 0, err
+    assert "HANDLER_CRASHED" not in out + err
+    if fmt == "json":
+        assert json.loads(out)["data"] == {"caught": {"ghost": "[REDACTED]"}}
+    else:
+        assert "caught.ghost: [REDACTED]" in out
+
+
+def run_uncaught(record: type, fmt: str) -> tuple[int, str, str]:
+    app = App("uncaught", version="1.0.0")
+
+    @app.command("count", description="Count logins", danger_level="safe",
+                 exit_codes=("CONFLICT",), stdin_records=record)  # fmt: skip
+    def count(args: NoArgs, ctx: Ctx) -> dict[str, object]:
+        for _ in ctx.stdin_records:
+            pass
+        return {}
+
+    out, err = io.StringIO(), io.StringIO()
+    stdin = json.dumps({"user": "ann", "api_token": SECRET}) + "\n"
+    status = app.run(
+        ["count", "--format", fmt],
+        stdin=io.StringIO(stdin),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    return status, out.getvalue(), err.getvalue()
+
+
+@dataclass(frozen=True, slots=True)
+class Haunting:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT("revoked", code="TOKEN_REVOKED", context={"ghost": Ghost()})
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_record_exits_context_value_whose_type_cant_be_read_is_unprintable(fmt: str) -> None:
+    # In an error's context it is written as [UNPRINTABLE], as a value whose __class__
+    # read raises is (#651), and the record's error is the one reported
+    status, out, err = run_uncaught(Haunting, fmt)
+    assert "HANDLER_CRASHED" not in out + err
+    assert status != 0
+    if fmt == "json":
+        error = json.loads(out)["error"]
+        assert error["code"] == "TOKEN_REVOKED"
+        assert error["context"]["ghost"] == "[UNPRINTABLE]"
+    else:
+        assert "TOKEN_REVOKED" in err
+        assert "[UNPRINTABLE]" in err
