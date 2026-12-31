@@ -415,6 +415,12 @@ class ErrorDetail:
     """``context`` as the stderr lines write it, when it was made JSON before they saw it
     and a dataclass in it hid something: made with ``json_safe(logged=True)``, its keys
     and the rest of it as in ``context`` (REQ-F-034, #745). Not part of the envelope"""
+    _logged_items: Sequence[Mapping[str, object] | None] | None = field(
+        default=None, repr=False, compare=False
+    )
+    """Each ``errors`` item's context as the stderr lines write it, in the items' order,
+    as ``_logged`` is the error's own: None for an item whose context they write as it
+    is (REQ-F-034, #752). Not part of the envelope"""
 
     def __post_init__(self) -> None:
         # One place, so framework and author messages alike read as sentences (REQ-C-013)

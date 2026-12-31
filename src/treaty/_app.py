@@ -4267,22 +4267,47 @@ def _logged_context(
     return None if logged == shown else logged
 
 
-def _judged_items(errors: Sequence[Mapping[str, object]], code: str) -> list[object]:
+def _logged_items(
+    raw: Sequence[Mapping[str, object]],
+    shown: Sequence[Mapping[str, object]],
+    redact: Callable[[str], str],
+) -> list[dict[str, object] | None] | None:
+    """``raw``, an error's ``errors`` made JSON as ``shown`` for the envelope, as the
+    stderr lines write each item's context: made JSON the same way but with a dataclass
+    that hides something written with its credential-named fields masked
+    (``json_safe(logged=True)``), and redacted by ``redact`` as ``shown`` was (#752). None
+    for an item whose context is ``shown``'s, and in place of the list when every one is"""
+    logged = redacted(json_safe(list(raw), logged=True), redact)
+    assert isinstance(logged, list) and len(logged) == len(shown)
+    contexts: list[dict[str, object] | None] = []
+    for item, seen in zip(logged, shown, strict=True):
+        assert isinstance(item, dict)
+        context = item.get("context")
+        same = not isinstance(context, dict) or context == seen.get("context")
+        contexts.append(None if same else context)
+    return None if all(c is None for c in contexts) else contexts
+
+
+def _judged_items(error: ErrorDetail) -> list[object]:
     """An error's ``errors`` as its ``--format ndjson`` line on stderr writes them: each
     item's context judged as the error's own is, by both texts of each key at any depth,
-    before ``json_safe`` writes a key by its ``str`` (REQ-F-034, #737). An item's code, or
-    the error's when it has none, decides which of treaty's own name fields stay"""
+    before ``json_safe`` writes a key by its ``str`` (REQ-F-034, #737), read from
+    ``_logged_items`` where the item's context was made JSON before, so a dataclass has
+    its credential-named fields masked (#752). An item's code, or the error's when it has
+    none, decides which of treaty's own name fields stay"""
+    errors = error.errors or ()
+    logged = error._logged_items or [None] * len(errors)
     judged: list[object] = []
-    for item in errors:
-        context = item.get("context")
+    for item, stderr in zip(errors, logged, strict=True):
+        context = item.get("context") if stderr is None else stderr
         if isinstance(context, Mapping):
-            owner = item.get("code", code)
+            owner = item.get("code", error.code)
             item = {
                 **item,
                 "context": {
                     raw: value
                     if (owner, _context_key(raw)) in NAME_CONTEXT
-                    else scrub(_context_name(raw), value)
+                    else scrub(_context_name(raw), value, texts=True)
                     for raw, value in context.items()
                 },
             }
@@ -5766,6 +5791,7 @@ class _Run:
         message, context, suggestion = exc.message, exc.context, exc.suggestion
         items = exc.items()
         logged: dict[str, object] | None = None
+        logged_items: list[dict[str, object] | None] | None = None
         if isinstance(exc, ArgsRefused):
             # An args __post_init__ or a scalar's parse= is user code: its message may
             # quote a secret value it was given, which stdout never carries (#165)
@@ -5778,7 +5804,10 @@ class _Run:
             raw = context
             context = cast(dict[str, object], redacted(json_safe(context), redact))
             logged = _logged_context(raw, context, redact)
+            raw_items = items
             items = cast(list[dict[str, object]], redacted(json_safe(items), redact))
+            # Each item's context as the stderr lines write it, as the error's own (#752)
+            logged_items = _logged_items(raw_items, items, redact)
         corrected = context.get("corrected_input")
         return self._envelope(
             entry.code.value,
@@ -5793,6 +5822,7 @@ class _Run:
                 errors=items,
                 corrected_input=corrected if isinstance(corrected, str) else None,
                 _logged=logged,
+                _logged_items=logged_items,
             ),
             **kw,
         )
@@ -8297,7 +8327,7 @@ class _Run:
                 }
             if error.errors is not None:
                 # Each item's context, as the error's own is (#737)
-                reported["errors"] = _judged_items(error.errors, error.code)
+                reported["errors"] = _judged_items(error)
             error_line = {"error": reported}
             line = json.dumps(error_line, separators=(",", ":"), sort_keys=True)
             self.err.write(line + "\n")
