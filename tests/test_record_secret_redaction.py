@@ -799,6 +799,22 @@ def test_a_caught_exits_deep_clean_dataclass_chain_is_written_as_on_main() -> No
     assert json.loads(out)["data"]["caught"]["deep"]["note"] == "n"
 
 
+def too_deep(text: str) -> object:
+    node: object = f"seen {text}"
+    for _ in range(5_000):
+        node = Chained("n", node)
+    return {"deep": node}
+
+
+def test_a_caught_exits_dataclass_chain_too_deep_to_write_is_refused() -> None:
+    # The walk's depth limit is checked before a dataclass is entered too (#691), so a
+    # chain deeper than treaty writes is refused, never a RecursionError
+    status, out, err = run_caught(raising(too_deep), "json")
+    assert status != 0
+    assert "HANDLER_CRASHED" not in out + err
+    assert SECRET not in out + err
+
+
 def listed(text: str) -> object:
     items: list[object] = [f"seen {text}"]
     items.append(items)
