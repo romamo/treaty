@@ -200,9 +200,10 @@ class RecordSpec:
         exc.context = scrub_fields(exc.context)
         # Redacted here, as a handler that catches the Exit may return it in a success
         # envelope the run does not redact. A set stays a set, so the strict serializer
-        # refuses it whatever it holds, or a registered scalar takes it (#641); a namedtuple
-        # stays one, another tuple subclass with a secret becomes a list (#568), and a
-        # dataclass is left for the run to redact once serialized (#560). Data is no error
+        # refuses it whatever it holds, or a registered scalar takes it (#641), and a cycle
+        # stays one, which it refuses too (#631); a namedtuple stays one, another tuple
+        # subclass with a secret becomes a list (#568), and a dataclass with a secret is
+        # rebuilt as one of its type, its fields redacted (#689). Data is no error
         # context: written whole, never cut at json_safe's depth (#584)
         exc.data = redacted(exc.data, redact, cut=False, sets=True)
 
