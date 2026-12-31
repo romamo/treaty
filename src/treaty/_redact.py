@@ -14,8 +14,10 @@ import re
 import sys
 import threading
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from decimal import Decimal
+from enum import Enum
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from ._envelope import (
     _MAX_DEPTH,
@@ -26,6 +28,9 @@ from ._envelope import (
     strip_7bit_escapes,
     strip_escapes,
 )
+
+if TYPE_CHECKING:
+    from ._out import Binary
 
 REDACTED = "[REDACTED]"
 MIN_REDACTED = 4
@@ -172,6 +177,23 @@ def _redacted(
         return redact(value)
     if isinstance(value, PurePath):
         return _path(value, redact, sets)
+    # By type(), not isinstance, which reads __class__, user code (#651). Each is written
+    # as another form, so it is redacted as that form (#731)
+    kind = type(value)
+    if issubclass(kind, Enum):
+        # Written as its value, at the member's own depth, as the serializer converts it
+        if (form := _member_value(cast(Enum, value))) is value:
+            return value
+        if form is _UNREAD:
+            return REDACTED
+        new = _redacted(form, redact, path, cut, sets, budget, serial)
+        return value if _kept(new, form) else new
+    if issubclass(kind, Decimal):
+        return _decimal(cast(Decimal, value), redact)
+    if issubclass(kind, bytes):
+        return _bytes(cast(bytes, value), redact)
+    if issubclass(kind, _binary_type()):
+        return _binary(cast("Binary", value), redact)
     if not isinstance(value, _CONTAINERS):
         dataclass = sets and _is_dataclass(value)
         if dataclass is None:
@@ -368,6 +390,75 @@ def _number(value: object, redact: Callable[[str], str]) -> object:
     if any(redact(spelling) != spelling for spelling in spellings):
         return REDACTED
     return value
+
+
+_UNREAD = object()
+"""What ``_member_value`` gives for a member whose value can't be read"""
+
+
+def _member_value(member: Enum) -> object:
+    """An Enum member's value, which the serializer writes in its place (#719). The member
+    itself when following its value through the members it leads to comes back to one met
+    already: that has no JSON form, so the serializer refuses it as it would a clean one,
+    and it is left as it is rather than walked round and round. ``_UNREAD`` when a read
+    raises, so the whole member is written as ``[REDACTED]``, as a path whose text can't be
+    read is"""
+    seen = {id(member)}
+    try:
+        form = member.value
+        at = form
+        while issubclass(type(at), Enum):
+            if id(at) in seen:
+                return member
+            seen.add(id(at))
+            at = cast(Enum, at).value
+    except Exception:  # noqa: BLE001 - a member's value property is user code
+        return _UNREAD
+    return form
+
+
+def _decimal(value: Decimal, redact: Callable[[str], str]) -> object:
+    """``[REDACTED]`` for a Decimal whose fixed-point text, as the serializer writes it,
+    holds a secret spelling, as ``_number`` judges an int's (#731); else the Decimal as it
+    is. One that isn't finite is left for the serializer to refuse, as it would a clean
+    one. A subclass whose text can't be read is written as ``[REDACTED]``"""
+    try:
+        if not value.is_finite():
+            return value
+        text = format(value, "f")
+    except Exception:  # noqa: BLE001 - a Decimal subclass's is_finite and __format__ are user code
+        return REDACTED
+    return value if _kept(redact(text), text) else REDACTED
+
+
+def _bytes(value: bytes, redact: Callable[[str], str]) -> object:
+    """``[REDACTED]`` for bytes whose text, read as UTF-8 with what doesn't decode replaced, holds a
+    secret (#731): they are written base64-encoded, which no secret's text ever matches;
+    else the bytes as they are"""
+    text = bytes.decode(value, "utf-8", "replace")
+    return value if _kept(redact(text), text) else REDACTED
+
+
+def _binary(value: Binary, redact: Callable[[str], str]) -> object:
+    """A ``treaty.Binary``, written as its bytes are, so ``[REDACTED]`` whole when they hold
+    a secret, never one holding text the serializer can't encode; else as it is. One whose
+    ``data`` can't be read is written as ``[REDACTED]``, and one whose ``data`` is no bytes
+    is left for the serializer to answer, as it would a clean one"""
+    try:
+        data = value.data
+    except Exception:  # noqa: BLE001 - a Binary subclass's attribute read is user code
+        return REDACTED
+    if not issubclass(type(data), bytes):
+        return value
+    return value if _bytes(data, redact) is data else REDACTED
+
+
+@functools.cache
+def _binary_type() -> type[Binary]:
+    """``treaty.Binary``, imported once the walk first needs it"""
+    from ._out import Binary  # _out imports this module through _adapters
+
+    return Binary
 
 
 def _path(value: PurePath, redact: Callable[[str], str], sets: bool) -> object:
