@@ -41,6 +41,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 
 from ._adapters import OutputAdapters
+from ._envelope import class_reads
 from ._errors import CliExit, ParseError, RegistrationError, SchemaError, UserCodeError, user_code
 from ._flags import apply_scalar, inferred_secret
 from ._lines import Lines
@@ -104,6 +105,9 @@ class RecordSpec:
     cls: type
     fields: tuple[RecordField, ...]
     schema: JsonSchema
+    scalars: ScalarRegistry = dataclasses.field(compare=False, repr=False)
+    """The app's registered scalars and output adapters, which serialize a value in a
+    record ``Exit``'s data before it is redacted (#711)"""
 
     @classmethod
     def inspect(cls, record: object, scalars: ScalarRegistry, where: str) -> RecordSpec:
@@ -132,7 +136,7 @@ class RecordSpec:
                 f.default is not dataclasses.MISSING or f.default_factory is not dataclasses.MISSING
             )
             fields.append(RecordField(f.name, target, not defaulted and not target.optional))
-        return cls(record, tuple(fields), schema_for(record, scalars))
+        return cls(record, tuple(fields), schema_for(record, scalars), scalars)
 
     def has(self, name: str) -> bool:
         """Whether the record type has a field of that name"""
@@ -203,9 +207,31 @@ class RecordSpec:
         # refuses it whatever it holds, or a registered scalar takes it (#641), and a cycle
         # stays one, which it refuses too (#631); a namedtuple stays one, another tuple
         # subclass with a secret becomes a list (#568), and a dataclass with a secret is
-        # rebuilt as one of its type, its fields redacted (#689). Data is no error
-        # context: written whole, never cut at json_safe's depth (#584)
-        exc.data = redacted(exc.data, redact, cut=False, sets=True)
+        # rebuilt as one of its type, its fields redacted (#689). A registered scalar's or
+        # an output adapter's value is serialized through it, then redacted, as the error
+        # path redacts it once serialized (#560, #711). Data is no error context: written
+        # whole, never cut at json_safe's depth (#584)
+        exc.data = redacted(exc.data, redact, cut=False, sets=True, serial=self._serialized)
+
+    def _serialized(self, value: object) -> object:
+        """``value`` one step on to JSON, through its registered scalar's ``serialize=`` or
+        its output adapter's ``dump``, as the run writes it; ``value`` itself when it has
+        neither, or when that user code raises, so the run's own serialization answers it
+        as it would one holding no secret (#711)"""
+        # isinstance reads __class__ through the value's __getattribute__, user code (#651)
+        if not class_reads(value):
+            return value
+        scalars = self.scalars
+        if (spec := scalars.for_value(value)) is not None:
+            call = functools.partial(spec.serialize, value)
+        elif (adapter := scalars.adapters.for_value(value)) is not None:
+            call = functools.partial(scalars.adapters.dump, value, adapter)
+        else:
+            return value
+        try:
+            return user_code(call)
+        except UserCodeError:
+            return value
 
     def _build(
         self,
