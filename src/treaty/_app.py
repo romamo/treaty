@@ -7176,7 +7176,10 @@ class _Run:
         suggestion = _redact_text(exc.suggestion, redact)
         # After the check above, as a ParseError's: json_safe bounds the depth the
         # redaction walks, and keep_keys leaves a key for the terminal to spell as JSON does
-        context = redacted(json_safe(exc.context, keep_keys=True), redact)
+        safe = redacted(json_safe(exc.context, keep_keys=True), redact)
+        # A key's secret name, read from its own text before json_safe wrote its str,
+        # stays with it for the stderr lines, as a ParseError's does (#732)
+        context = judged_keys(exc.context, safe)
         return self._envelope(
             entry.code.value,
             error=ErrorDetail(

@@ -16,6 +16,7 @@ from types import MappingProxyType
 from typing import Any
 
 from treaty import App, Ctx, Exit, NoArgs, ParseError
+from treaty._prompt import InputRequired
 from treaty._redact import scrub, scrub_fields
 from treaty._scalars import ScalarRegistry
 from treaty._schema import audit_jsonable, to_jsonable
@@ -366,3 +367,52 @@ def test_an_audit_entry_masks_a_disguised_key_and_counts_it_as_scrub_does() -> N
     value = {Disguised("password"): list(range(20_000)), "after": "kept"}
     assert _audited(value) == _scrubbed(value)
     assert _audited(value) == {"password": "[REDACTED]", "after": "kept"}
+
+
+def input_app(context: dict[object, object]) -> App:
+    app = App("probe", version="1.0.0")
+
+    @app.command("get", description="Get", danger_level="safe", exit_codes=())
+    def get(args: NoArgs, ctx: Ctx) -> dict[str, bool]:
+        raise InputRequired("NEEDS_ANSWER", "need", suggestion="pass --yes", context=context)
+
+    return app
+
+
+def _asked(context: dict[object, object], fmt: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    code = input_app(context).run(
+        ["get", "--format", fmt],
+        stdin=io.StringIO(),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    return code, out.getvalue(), err.getvalue()
+
+
+def test_an_input_required_context_key_secret_by_either_text_is_redacted_on_stderr() -> None:
+    # An InputRequired's context is made JSON before it is written, as a ParseError's: its
+    # keys are judged by both texts first, at the top and nested (issue 732)
+    for context, line in RAISED_PLAIN_LINES:
+        _, _, err = _asked(context, "plain")
+        assert WORD not in err, context
+        assert line in err, context
+    for context, expected in RAISED_NDJSON_CONTEXTS:
+        _, _, err = _asked(context, "ndjson")
+        assert WORD not in err, context
+        assert json.loads(err)["error"]["context"] == expected, context
+    inner: dict[object, object] = {Disguised("password"): WORD}
+    for nested in (OrderedDict(inner), [inner], Nested.MAPPING):
+        for fmt in ("plain", "ndjson"):
+            _, _, err = _asked({"n": nested}, fmt)
+            assert WORD not in err, (fmt, type(nested))
+
+
+def test_an_input_required_envelope_and_exit_code_stay_as_they_were() -> None:
+    # stdout is not redacted by name (REQ-F-034): the envelope writes what it wrote before
+    code, out, _ = _asked({Disguised("password"): WORD, "n": {Disguised("k"): 1}}, "json")
+    envelope: Any = json.loads(out)
+    assert code == 4
+    assert envelope["error"]["context"] == {"x": WORD, "n": {"x": 1}}
