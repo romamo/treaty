@@ -1,16 +1,20 @@
 """A record that fails to build never echoes its secret-named fields' values (#544)"""
 
+import base64
+import enum
 import io
 import json
 import pathlib
 from collections import namedtuple
 from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from treaty import App, Batch, CliExit, Ctx, Exit, Item, NoArgs, ParseError
+from treaty._out import Binary
 from treaty._redact import redacted, replacer, scrub
 from treaty._schema import MAX_OUTPUT_DEPTH
 from treaty._values import InvalidValue
@@ -1088,3 +1092,157 @@ def test_a_path_whose_text_says_it_equals_anything_is_still_redacted(fmt: str) -
     status, out, err = run_caught(raising(lambda _: {"at": Agreeable(f"/tmp/{SECRET}")}), fmt)
     assert status == 0, err
     assert SECRET not in out + err
+
+
+class Note(enum.Enum):
+    """A member is written as its value"""
+
+    SEEN = f"seen {SECRET}"
+    CLEAN = "seen ann"
+
+
+def noted(text: str) -> object:
+    return {"note": Note.SEEN if text == SECRET else Note.CLEAN}
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+@pytest.mark.parametrize(
+    ("text", "shown"), [(SECRET, "seen [REDACTED]"), ("ann", "seen ann")], ids=["secret", "clean"]
+)
+def test_an_enum_member_in_a_caught_exits_data_is_redacted(text: str, shown: str, fmt: str) -> None:
+    # Redacted by the value it is written as (#731)
+    status, out, err = run_caught(raising(lambda _: noted(text)), fmt)
+    assert status == 0, err
+    assert SECRET not in out + err
+    if fmt == "json":
+        assert json.loads(out)["data"]["caught"] == {"note": shown}
+    else:
+        assert f"caught.note: {shown}" in out
+
+
+def test_an_enum_member_with_nothing_to_hide_stays_a_member() -> None:
+    assert redacted(Note.CLEAN, replacer({SECRET}), cut=False, sets=True) is Note.CLEAN
+
+
+def test_an_enum_member_whose_value_is_itself_is_kept_for_the_serializer_to_refuse() -> None:
+    # Never walked round and round: the serializer refuses it as it would a clean one
+    class Looped(enum.Enum):
+        ME = 1
+        YOU = 2
+
+    Looped.ME._value_ = Looped.ME
+    Looped.YOU._value_ = [Looped.YOU]
+    for member in Looped:
+        assert redacted(member, replacer({SECRET}), cut=False, sets=True) is member
+
+
+def test_enum_members_whose_values_lead_to_each_other_are_kept() -> None:
+    class Pair(enum.Enum):
+        ONE = 1
+        TWO = 2
+
+    Pair.ONE._value_ = Pair.TWO
+    Pair.TWO._value_ = Pair.ONE
+    assert redacted(Pair.ONE, replacer({SECRET}), cut=False, sets=True) is Pair.ONE
+
+
+def raw(text: str) -> object:
+    return {"raw": f"seen {text}".encode()}
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+@pytest.mark.parametrize("text", [SECRET, "ann"], ids=["secret", "clean"])
+def test_bytes_in_a_caught_exits_data_are_redacted(text: str, fmt: str) -> None:
+    # Written base64-encoded, which no redaction of the text matches, so judged by the
+    # text they hold (#731); bytes with nothing to hide are written as they always were
+    status, out, err = run_caught(raising(lambda _: raw(text)), fmt)
+    assert status == 0, err
+    assert base64.b64encode(f"seen {SECRET}".encode()).decode() not in out + err
+    if fmt == "json":
+        caught = json.loads(out)["data"]["caught"]["raw"]
+        if text == SECRET:
+            assert caught == "[REDACTED]"
+        else:
+            assert base64.b64decode(caught["value"]) == b"seen ann"
+
+
+def test_bytes_with_nothing_to_hide_stay_the_same_bytes() -> None:
+    clean = b"seen ann \xff"
+    assert redacted(clean, replacer({SECRET}), cut=False, sets=True) is clean
+
+
+def binary(text: str) -> object:
+    return {"bin": Binary(f"seen {text}".encode(), "text/plain")}
+
+
+@pytest.mark.parametrize("text", [SECRET, "ann"], ids=["secret", "clean"])
+def test_a_binary_in_a_caught_exits_data_is_redacted_whole(text: str) -> None:
+    # Its bytes are written base64-encoded as plain bytes are: [REDACTED] whole when they
+    # hold a secret, never a Binary holding text the serializer can't encode
+    status, out, err = run_caught(raising(lambda _: binary(text)), "json")
+    assert status == 0, err
+    assert base64.b64encode(f"seen {SECRET}".encode()).decode() not in out + err
+    caught = json.loads(out)["data"]["caught"]["bin"]
+    if text == SECRET:
+        assert caught == "[REDACTED]"
+    else:
+        assert base64.b64decode(caught["value"]) == b"seen ann"
+        assert caught["type"] == "binary"
+    clean = Binary(b"seen ann")
+    assert redacted(clean, replacer({SECRET}), cut=False, sets=True) is clean
+
+
+def test_a_binarys_content_type_in_a_caught_exits_data_is_still_redacted() -> None:
+    # Its content_type is written beside its bytes, so it is redacted as a field still
+    typed = {"bin": Binary(b"seen ann", f"text/{SECRET}")}
+    status, out, err = run_caught(raising(lambda _: typed), "json")
+    assert status == 0, err
+    assert SECRET not in out + err
+    caught = json.loads(out)["data"]["caught"]["bin"]
+    assert caught["content_type"] == "text/[REDACTED]"
+    assert base64.b64decode(caught["value"]) == b"seen ann"
+
+
+PIN = 98765432
+
+
+@dataclass(frozen=True, slots=True)
+class Priced:
+    user: str
+    secret_pin: int
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT(
+            "the pin is revoked",
+            code="TOKEN_REVOKED",
+            data={
+                "pin": Decimal(self.secret_pin),
+                "exponent": Decimal("9.8765432E+7"),
+                "clean": Decimal("12.50"),
+            },
+        )
+
+
+def test_a_decimal_spelling_a_numeric_secret_in_a_caught_exits_data_is_redacted() -> None:
+    # Written as its decimal text, judged as an int's spellings are (#731)
+    out, err = io.StringIO(), io.StringIO()
+    status = caught_app(Priced).run(
+        ["count", "--format", "json"],
+        stdin=io.StringIO(json.dumps({"user": "ann", "secret_pin": PIN}) + "\n"),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    assert status == 0, err.getvalue()
+    assert str(PIN) not in out.getvalue() + err.getvalue()
+    assert json.loads(out.getvalue())["data"]["caught"] == {
+        "pin": "[REDACTED]",
+        "exponent": "[REDACTED]",
+        "clean": "12.50",
+    }
+
+
+def test_a_decimal_with_nothing_to_hide_stays_the_same_decimal() -> None:
+    clean = Decimal("12.50")
+    assert redacted(clean, replacer({str(PIN)}), cut=False, sets=True) is clean
