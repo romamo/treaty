@@ -7,10 +7,10 @@ import json
 import math
 import re
 import sys
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
-from typing import IO
+from typing import IO, Any, cast
 from urllib.parse import urlsplit, urlunsplit
 
 from ._errors import RegistrationError
@@ -81,11 +81,41 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
     ``MAX_NODES`` values the rest is ``...`` (#598). With ``keep_keys``, a mapping key
     json.dumps spells itself (``True``, ``None``, ``1.5``) stays as it is, so a terminal
     still prints it as JSON spells it (#606)"""
+    safe, _ = _walk(NodeBudget(), keep_keys)
+    return safe(value, 0, frozenset())
+
+
+def json_safe_entries(entries: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
+    """``json_safe`` of an error's ``errors`` entries, as one walk of the list: they share
+    one budget, but past it each entry stays a mapping of its keys, its values cut to
+    ``...``, as a single error's context is, never the entry itself (#744)"""
+    from ._redact import _entered
+
+    budget = NodeBudget()
+    _, mapping = _walk(budget, keep_keys=False)
+    budget.spent()  # the list, counted as the walk of it counts it
+    inner = _entered(entries, frozenset())
+    assert inner is not None, "a new path holds no container"
+    out: list[dict[str, object]] = []
+    for entry in entries:
+        budget.spent()  # the entry, counted, though past the budget it is still written
+        within = _entered(entry, inner)
+        assert within is not None, "an entry is a new mapping, never the list itself"
+        # Without keep_keys every key is written as text
+        out.append(cast(dict[str, object], mapping(entry, 1, within)))
+    return out
+
+
+type _Safe = Callable[[object, int, frozenset[int]], object]
+type _Mapping = Callable[[Mapping[Any, object], int, frozenset[int]], dict[object, object]]
+
+
+def _walk(budget: NodeBudget, keep_keys: bool) -> tuple[_Safe, _Mapping]:
+    """``json_safe``'s walk spending ``budget``: the step for any value, and the step for
+    a mapping already entered at ``depth``, its keys as ``json_safe`` writes them"""
     # Imported here, not at the top: _redact imports this module, so a top-level import
     # would be circular. The cycle marker and the path step are #581's, not a second copy
     from ._redact import CYCLE, _entered
-
-    budget = NodeBudget()
 
     def key(k: object) -> object:
         if not class_reads(k):
@@ -119,18 +149,23 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
         if inner is None:
             return CYCLE
         if isinstance(value, Mapping):
-            shown: dict[object, object] = {}
-            for k, v in value.items():
-                text = key(k)
-                if not isinstance(text, str):  # a key keep_keys kept
-                    shown[text] = safe(v, depth + 1, inner)
-                    continue
-                # A key whose text another took, such as "1" after 1, is suffixed (#589)
-                shown[unique(text, shown)] = safe(v, depth + 1, inner)
-            return shown
+            return mapping(value, depth, inner)
         return [safe(v, depth + 1, inner) for v in value]
 
-    return safe(value, 0, frozenset())
+    def mapping(
+        value: Mapping[Any, object], depth: int, inner: frozenset[int]
+    ) -> dict[object, object]:
+        shown: dict[object, object] = {}
+        for k, v in value.items():
+            text = key(k)
+            if not isinstance(text, str):  # a key keep_keys kept
+                shown[text] = safe(v, depth + 1, inner)
+                continue
+            # A key whose text another took, such as "1" after 1, is suffixed (#589)
+            shown[unique(text, shown)] = safe(v, depth + 1, inner)
+        return shown
+
+    return safe, mapping
 
 
 def unique(key: str, taken: Collection[object]) -> str:
