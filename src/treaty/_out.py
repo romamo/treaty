@@ -23,6 +23,7 @@ from typing import Any
 
 from ._adapters import OutputAdapters, branch, untyped
 from ._errors import RegistrationError, SchemaError
+from ._redact import entries_of, items_of
 from ._refs import EMPTY_DEFS, defs_of, deref
 from ._types import (
     is_dataclass_type,
@@ -151,6 +152,7 @@ def holds_external(value: object) -> bool:
 
 def _holds_external(value: object, depth: int, walked: dict[int, tuple[object, int]]) -> bool:
     items: Iterable[object]
+    keys: list[object] = []
     try:
         if isinstance(value, External):
             return True
@@ -165,17 +167,20 @@ def _holds_external(value: object, depth: int, walked: dict[int, tuple[object, i
             # A stderr line writes an Enum member, or a str or number of a subclass, by its
             # text, which its own __str__ may make (#644)
             return _text_holds_external(value)
+        # A container subclass whose own __iter__ or items() raises is written as
+        # [REDACTED] whole, never its text (#578, #596): it holds none, and the walk goes on
+        # to its siblings (#638)
         if isinstance(value, Mapping):
-            items = value.values()
-        elif isinstance(value, tuple) and type(value) is not tuple:
-            try:
-                items = list(value)
-            except Exception:  # noqa: BLE001 - a tuple subclass's __iter__ is user code
-                # Written as [REDACTED] whole, never its text (#578): it holds none, and the
-                # walk goes on to its siblings (#638)
+            entries = entries_of(value)
+            if entries is None:
                 return False
+            keys = [k for k, _ in entries]
+            items = [v for _, v in entries]
         elif isinstance(value, (list, tuple, set, frozenset)):
-            items = value
+            read = items_of(value)
+            if read is None:
+                return False
+            items = read
         else:
             # Written as str(...), its whole text past any depth limit, as a key is (#616)
             return _text_holds_external(value)
@@ -188,7 +193,7 @@ def _holds_external(value: object, depth: int, walked: dict[int, tuple[object, i
     if seen is not None and seen[1] <= depth:
         return False
     walked[id(value)] = (value, depth)
-    if isinstance(value, Mapping) and any(_text_holds_external(k) for k in value):
+    if isinstance(value, Mapping) and any(_text_holds_external(k) for k in keys):
         return True
     written = isinstance(value, (set, frozenset)) or not isinstance(value, (dict, list, tuple))
     if written and _text_holds_external(value):

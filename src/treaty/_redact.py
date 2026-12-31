@@ -155,26 +155,29 @@ def _redacted(
     if inner is None:
         return CYCLE
     if isinstance(value, dict):
+        entries = entries_of(value)
+        if entries is None:
+            return REDACTED
         return _keyed(
-            ((k, _redacted(v, redact, inner, cut, sets, budget)) for k, v in value.items()),
+            ((k, _redacted(v, redact, inner, cut, sets, budget)) for k, v in entries),
             redact,
         )
-    if isinstance(value, list):
-        return [_redacted(v, redact, inner, cut, sets, budget) for v in value]
-    if isinstance(value, (set, frozenset)):
-        items = list(value)
-        new = [_redacted(v, redact, inner, cut, sets, budget) for v in items]
-        kept = _kept_set(value, new) if sets and not _kept(new, items) else None
-        return _set(value, items, new) if kept is None else kept
-    old = _items(value)
+    old = items_of(value)
     if old is None:
         return REDACTED
+    if isinstance(value, list):
+        return [_redacted(v, redact, inner, cut, sets, budget) for v in old]
+    if isinstance(value, (set, frozenset)):
+        new = [_redacted(v, redact, inner, cut, sets, budget) for v in old]
+        kept = _kept_set(value, new) if sets and not _kept(new, old) else None
+        return _set(value, old, new) if kept is None else kept
     if _field_names(value):  # rebuilt by _make in storage order, as _scrub reads it (#602)
         old = list(tuple.__iter__(value))
     return _tuple(value, old, [_redacted(v, redact, inner, cut, sets, budget) for v in old])
 
 
 _CONTAINERS = (dict, list, tuple, set, frozenset)
+_PLAIN = frozenset({list, tuple, set, frozenset})
 
 
 def _set(value: set[object] | frozenset[object], old: list[object], items: list[object]) -> object:
@@ -202,15 +205,29 @@ def _kept_set(value: set[object] | frozenset[object], items: list[object]) -> ob
     return kept
 
 
-def _items(value: tuple[object, ...]) -> list[object] | None:
-    """A tuple's items, read once. None for a subclass whose own ``__iter__`` raises: its
-    items can't be told, so the whole value is written as ``[REDACTED]``, never its text,
-    and the error being reported is still written (#578)"""
-    if type(value) is tuple:
+def items_of(value: Iterable[object]) -> list[object] | None:
+    """A list's, tuple's, or set's items, read once. None for a subclass whose own
+    ``__iter__`` raises: its items can't be told, so a walk writes the whole value as
+    ``[REDACTED]``, never its text, and the error being reported is still written (#578,
+    #596). Only the subclass's iteration is guarded, never the walk of its items"""
+    if type(value) in _PLAIN:
         return list(value)
     try:
-        return list(value)
-    except Exception:  # noqa: BLE001 - a tuple subclass's __iter__ is user code
+        # Through iter(), so the subclass's own __len__ is not asked for a length hint
+        return list(iter(value))
+    except Exception:  # noqa: BLE001 - a container subclass's __iter__ is user code
+        return None
+
+
+def entries_of(value: Mapping[object, object]) -> list[tuple[object, object]] | None:
+    """A mapping's entries, read once; None for a dict subclass, or another mapping, whose
+    own ``items()`` raises, which a walk writes whole as ``[REDACTED]``, as ``items_of``
+    does (#596)"""
+    if type(value) is dict:
+        return list(value.items())
+    try:
+        return list(value.items())
+    except Exception:  # noqa: BLE001 - a mapping subclass's items() is user code
         return None
 
 
@@ -240,21 +257,33 @@ def _kept(new: object, old: object) -> bool:
     """Whether redacting ``old`` gave ``new`` with nothing taken out, told without an
     item's own ``__eq__``, which may say it equals anything or raise. What redaction leaves
     as it is comes back as the same object, a string or container as an equal copy. The
-    walk follows ``new``, whose cycles are cut, so a cyclic ``old`` ends it too (#580)"""
+    walk follows ``new``, whose cycles are cut, so a cyclic ``old`` ends it too (#580). A
+    subclass's items are read as the walk read them, guarded: one whose iteration raises
+    now was not kept (#596)"""
     if new is old:
         return True
     if isinstance(old, str):
         return type(new) is str and str.__eq__(new, old) is True
     if isinstance(old, list) or type(old) is tuple:
         kind = list if isinstance(old, list) else tuple
-        return type(new) is kind and len(new) == len(old) and all(map(_kept, new, old, strict=True))
-    if isinstance(old, dict):
+        if type(new) is not kind:
+            return False
+        items = items_of(old)
         return (
-            type(new) is dict
-            and len(new) == len(old)
+            items is not None
+            and len(new) == len(items)
+            and all(map(_kept, new, items, strict=True))
+        )
+    if isinstance(old, dict):
+        if type(new) is not dict:
+            return False
+        entries = entries_of(old)
+        return (
+            entries is not None
+            and len(new) == len(entries)
             and all(
                 _kept(nk, ok) and _kept(nv, ov)
-                for (nk, nv), (ok, ov) in zip(new.items(), old.items(), strict=True)
+                for (nk, nv), (ok, ov) in zip(new.items(), entries, strict=True)
             )
         )
     return False
@@ -373,17 +402,19 @@ def _scrub(
     if inner is None:
         return CYCLE
     if isinstance(value, dict):
-        return _scrub_fields(value, redact, inner, cut, budget)
-    if isinstance(value, list):
-        return [_scrub("", v, redact, inner, cut, budget) for v in value]
-    if isinstance(value, (set, frozenset)):
-        items = list(value)
-        return _set(value, items, [_scrub("", v, redact, inner, cut, budget) for v in items])
-    # its shape stays, as redacted's does (#562, #568); a namedtuple's items are read under
-    # their field names, as a mapping's values are under their keys (#574)
-    old = _items(value)
+        entries = entries_of(value)
+        if entries is None:
+            return REDACTED
+        return _scrub_fields(entries, redact, inner, cut, budget)
+    old = items_of(value)
     if old is None:
         return REDACTED
+    if isinstance(value, list):
+        return [_scrub("", v, redact, inner, cut, budget) for v in old]
+    if isinstance(value, (set, frozenset)):
+        return _set(value, old, [_scrub("", v, redact, inner, cut, budget) for v in old])
+    # its shape stays, as redacted's does (#562, #568); a namedtuple's items are read under
+    # their field names, as a mapping's values are under their keys (#574)
     names = _field_names(value)
     if names:  # named in storage order, whatever order its own __iter__ yields (#602)
         old = list(tuple.__iter__(value))
@@ -427,17 +458,17 @@ def scrub_fields(
     limit, a field at depth 1, the rest is ``...``, and so is the rest past ``MAX_NODES``
     values (#598), unless ``cut`` is off: fields ``json_safe`` already cut from their own
     roots, each within its own budget, are not cut again (#584)"""
-    return _scrub_fields(fields, redact, frozenset({id(fields)}), cut, _budget(cut))
+    return _scrub_fields(fields.items(), redact, frozenset({id(fields)}), cut, _budget(cut))
 
 
 def _scrub_fields(
-    fields: Mapping[str, object] | Mapping[object, object],
+    fields: Iterable[tuple[object, object]],
     redact: Callable[[str], str],
     path: frozenset[int],
     cut: bool,
     budget: NodeBudget,
 ) -> dict[str, object]:
-    entries = ((k, _scrub(_name(k), v, redact, path, cut, budget)) for k, v in fields.items())
+    entries = ((k, _scrub(_name(k), v, redact, path, cut, budget)) for k, v in fields)
     return cast(dict[str, object], _keyed(entries, redact))
 
 
