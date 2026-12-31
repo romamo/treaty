@@ -285,6 +285,7 @@ from ._redact import (
     LearnedSecrets,
     _entered,
     growing_replacer,
+    key_name,
     line_fragments,
     mask_credentials,
     masking,
@@ -4218,6 +4219,25 @@ def _context_key(key: object) -> str:
         return key
     (spelled,) = cast(dict[str, object], json_safe({key: None}))
     return spelled
+
+
+def _context_name(key: object) -> str:
+    """The text a top-level context key is judged by for a secret name: for a text key,
+    both its own text and its ``str`` (``key_name``, #694, #708), so a ``str`` subclass's
+    ``__str__`` neither unmasks nor hides one; any other key by its written spelling"""
+    return key_name(key) if isinstance(key, str) else _context_key(key)
+
+
+def _judged_context(error: ErrorDetail) -> dict[object, object]:
+    """An error's context with each value scrubbed under its key's secret name, read
+    before ``json_safe`` turns a nested key into its ``str`` and loses its own text (#708).
+    Its keys stay as they are, so the context is written with the same keys as before"""
+    return {
+        raw: value
+        if (error.code, _context_key(raw)) in NAME_CONTEXT
+        else scrub(_context_name(raw), value)
+        for raw, value in error.context.items()
+    }
 
 
 def _ready(envelope: Envelope) -> Callable[[], Envelope]:
@@ -8160,11 +8180,12 @@ class _Run:
             # line, its context redacted as the prose lines have it (REQ-F-034)
             error = envelope.error
             reported = error.to_json()
-            context = reported.get("context")
-            if isinstance(context, dict):
+            if "context" in reported:
+                # Judged by its own keys first, then by their written text as before (#708)
+                judged = cast(dict[str, object], json_safe(_judged_context(error)))
                 reported["context"] = {
                     key: value if (error.code, key) in NAME_CONTEXT else scrub(key, value)
-                    for key, value in context.items()
+                    for key, value in judged.items()
                 }
             error_line = {"error": reported}
             line = json.dumps(error_line, separators=(",", ":"), sort_keys=True)
@@ -8194,7 +8215,9 @@ class _Run:
                 for raw, value in context.items():
                     key = _context_key(raw)
                     printed: object = (
-                        value if (error.code, key) in NAME_CONTEXT else scrub(key, value)
+                        value
+                        if (error.code, key) in NAME_CONTEXT
+                        else scrub(_context_name(raw), value)
                     )
                     self.err.write(visible(f"  {key}: {_context_text(printed)}") + "\n")
             for line in rows:
