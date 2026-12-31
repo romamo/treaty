@@ -68,6 +68,76 @@ def test_a_disguised_nested_context_key_is_redacted_on_the_plain_stderr_lines() 
     assert '  n: {"password": "[REDACTED]"}\n' in err.getvalue()
 
 
+def context_app(context: dict[object, object]) -> App:
+    app = App("probe", version="1.0.0")
+
+    @app.command("get", description="Get", danger_level="safe", exit_codes=("NOT_FOUND",))
+    def get(args: NoArgs, ctx: Ctx) -> dict[str, bool]:
+        raise Exit.NOT_FOUND("missing", context=context)
+
+    return app
+
+
+def _stderr(context: dict[object, object], fmt: str) -> str:
+    err = io.StringIO()
+    context_app(context).run(
+        ["get", "--format", fmt],
+        stdin=io.StringIO(),
+        stdout=io.StringIO(),
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    return err.getvalue()
+
+
+# Each direction, at the top and nested: the key is printed as it always was, its value
+# masked whichever of its texts names the secret (#708)
+PLAIN_LINES = [
+    ({Named("label"): WORD}, "  password: [REDACTED]\n"),
+    ({Disguised("password"): WORD}, "  x: [REDACTED]\n"),
+    ({"n": {Named("label"): WORD}}, '  n: {"label": "[REDACTED]"}\n'),
+    ({"n": {Disguised("password"): WORD}}, '  n: {"password": "[REDACTED]"}\n'),
+]
+
+
+def test_a_str_subclass_context_key_secret_by_either_text_is_redacted_on_plain_lines() -> None:
+    for context, line in PLAIN_LINES:
+        err = _stderr(context, "plain")
+        assert WORD not in err, context
+        assert line in err, context
+
+
+NDJSON_CONTEXTS = [
+    ({Named("label"): WORD}, {"password": "[REDACTED]"}),
+    ({Disguised("password"): WORD}, {"x": "[REDACTED]"}),
+    ({"n": {Named("label"): WORD}}, {"n": {"password": "[REDACTED]"}}),
+    ({"n": {Disguised("password"): WORD}}, {"n": {"x": "[REDACTED]"}}),
+]
+
+
+def test_a_str_subclass_context_key_secret_by_either_text_is_redacted_on_the_ndjson_line() -> None:
+    for context, expected in NDJSON_CONTEXTS:
+        err = _stderr(context, "ndjson")
+        assert WORD not in err, context
+        assert json.loads(err)["error"]["context"] == expected, context
+
+
+def test_ordinary_context_keys_print_as_before_on_both_stderr_paths() -> None:
+    context: dict[object, object] = {"password": WORD, "plain": "ok", "n": {"token": 1, "k": 2}}
+    assert _stderr(context, "plain") == (
+        "probe: NOT_FOUND: Missing.\n"
+        "  password: [REDACTED]\n"
+        "  plain: ok\n"
+        '  n: {"token": "[REDACTED]", "k": 2}\n'
+    )
+    assert json.loads(_stderr(context, "ndjson"))["error"]["context"] == {
+        "password": "[REDACTED]",
+        "plain": "ok",
+        "n": {"token": "[REDACTED]", "k": 2},
+    }
+
+
 class Refusing:
     def __call__(self, cmd: str, payload: Mapping[str, object]) -> object:
         raise ParseError("bad", context={Disguised("password"): WORD, "n": {Disguised("token"): 1}})
