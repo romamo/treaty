@@ -360,11 +360,20 @@ def _described(value: int) -> str:
     return describe_number(value)
 
 
-def _name(key: object) -> str:
-    """A mapping key as the text a secret name is read from"""
+def key_name(key: object) -> str:
+    """A mapping key as the text a secret name is read from: its ``str``, or, for a ``str``
+    subclass whose own ``__str__`` returns other text, the text ``json.dumps`` writes for
+    it when only that one names a secret (#694). So the key is a secret name when either
+    text is one, and no ``__str__`` of the author's unmasks it"""
     if isinstance(key, int) and not isinstance(key, bool) and _unspellable(key):
         return _described(key)
-    return printed(key)
+    text = printed(key)
+    # type(), not isinstance: that reads __class__, user code that may raise (#651)
+    if issubclass(type(key), str) and not secret_name(text):
+        written = str.__str__(cast(str, key))
+        if secret_name(written):
+            return written
+    return text
 
 
 def _keyed(
@@ -438,7 +447,9 @@ def _scrub(
     if isinstance(value, dict):
         # Built here, not by _scrub_fields: one frame per level, so a value as deep as
         # treaty writes is walked under the recursion limit
-        entries = [(k, _scrub(_name(k), v, redact, inner, cut, budget)) for k, v in value.items()]
+        entries = [
+            (k, _scrub(key_name(k), v, redact, inner, cut, budget)) for k, v in value.items()
+        ]
         return _keyed(entries, redact)
     if isinstance(value, list):
         return [_scrub("", v, redact, inner, cut, budget) for v in value]
@@ -503,7 +514,7 @@ def _scrub_fields(
     cut: bool,
     budget: NodeBudget,
 ) -> dict[str, object]:
-    entries = [(k, _scrub(_name(k), v, redact, path, cut, budget)) for k, v in fields.items()]
+    entries = [(k, _scrub(key_name(k), v, redact, path, cut, budget)) for k, v in fields.items()]
     return cast(dict[str, object], _keyed(entries, redact))
 
 
