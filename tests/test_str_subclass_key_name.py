@@ -7,8 +7,11 @@ import copy
 import io
 import json
 import pickle
+from collections import OrderedDict, defaultdict
 from collections.abc import Mapping
+from enum import Enum
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from treaty import App, Ctx, Exit, NoArgs, ParseError
@@ -220,6 +223,31 @@ def test_a_parse_error_context_key_inside_a_list_is_judged_by_both_texts() -> No
     _, err = _raised("ParseError", context, "ndjson")
     assert WORD not in err
     assert json.loads(err)["error"]["context"] == {"n": [{"x": "[REDACTED]"}, [{"k": 1}]]}
+
+
+class Nested(Enum):
+    MAPPING = {Disguised("password"): WORD}  # noqa: RUF012 - an enum member's value
+
+
+class Items(list[object]):
+    """A list subclass, walked by json_safe as a list"""
+
+
+def test_a_parse_error_key_in_any_container_json_safe_walks_is_judged_by_both_texts() -> None:
+    # json_safe walks any Mapping, list or tuple subclass, and an enum member's value: a
+    # key inside one is judged as one in a dict is, as an Exit's context is (#724)
+    inner: dict[object, object] = {Disguised("password"): WORD}
+    for nested in (
+        OrderedDict(inner),
+        defaultdict(int, inner),
+        MappingProxyType(inner),
+        Items([inner]),
+        Nested.MAPPING,
+    ):
+        for raise_it in ("ParseError", "ARG_ERROR"):
+            for fmt in ("plain", "ndjson"):
+                _, err = _raised(raise_it, {"n": nested}, fmt)
+                assert WORD not in err, (raise_it, fmt, type(nested))
 
 
 def test_a_parse_error_envelope_with_a_judged_key_copies_and_pickles() -> None:

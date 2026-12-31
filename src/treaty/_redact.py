@@ -14,6 +14,7 @@ import re
 import sys
 import threading
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from enum import Enum
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import cast
 
@@ -440,14 +441,23 @@ def judged_keys(raw: object, safe: object) -> object:
     the key it was made from and not in its text, at any depth both are dicts or lists,
     so the stderr lines still mask its value (#724). ``json_safe`` writes one entry per
     entry, in order, so the two are walked side by side; ``safe`` is already cut where the
-    envelope cuts it, so the walk goes no deeper. Other keys and values stay as they are"""
-    if type(raw) is dict and type(safe) is dict and len(raw) == len(safe):
-        return {
-            _judged_key(rk, sk): judged_keys(rv, sv)
-            for (rk, rv), (sk, sv) in zip(raw.items(), safe.items(), strict=True)
-        }
-    if (type(raw) is list or type(raw) is tuple) and type(safe) is list:
-        items = cast(list[object] | tuple[object, ...], raw)
+    envelope cuts it, so the walk goes no deeper. Any container ``json_safe`` walks is
+    walked: a ``Mapping``, a list or tuple subclass, an enum member's value. Other keys and
+    values stay as they are"""
+    if type(safe) is not dict and type(safe) is not list:
+        return safe
+    # Only a container json_safe walked became a dict or list, so raw is no str or number
+    if isinstance(raw, Enum):
+        return judged_keys(raw.value, safe)
+    if type(safe) is dict and isinstance(raw, Mapping):
+        entries = list(cast(Mapping[object, object], raw).items())
+        if len(entries) == len(safe):
+            return {
+                _judged_key(rk, sk): judged_keys(rv, sv)
+                for (rk, rv), (sk, sv) in zip(entries, safe.items(), strict=True)
+            }
+    if type(safe) is list and isinstance(raw, (list, tuple)):
+        items = list(cast(list[object] | tuple[object, ...], raw))
         if len(items) == len(safe):
             return [judged_keys(rv, sv) for rv, sv in zip(items, safe, strict=True)]
     return safe
