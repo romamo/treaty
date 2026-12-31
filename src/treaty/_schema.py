@@ -29,7 +29,15 @@ from enum import Enum, Flag
 from pathlib import Path
 from typing import Any
 
-from ._envelope import _MAX_DEPTH, CUT, UNPRINTABLE, NodeBudget, class_reads
+from ._envelope import (
+    _MAX_DEPTH,
+    CUT,
+    MAX_NODES,
+    UNPRINTABLE,
+    NodeBudget,
+    class_reads,
+    printed,
+)
 from ._errors import RegistrationError, SchemaError
 from ._flags import FLAG_META
 from ._out import Binary, External, out_spec, union_of
@@ -463,6 +471,84 @@ def audit_jsonable(key: str, value: object, scalars: ScalarRegistry, *, base: Pa
     if secret_name(key):
         return REDACTED
     return _Jsonable(scalars, base, NodeBudget(), context=False, masked=True).value(value, 0)
+
+
+def secret_leaves(value: object, scalars: ScalarRegistry) -> tuple[list[str], bool]:
+    """The text of each leaf of a secret ``value``, and whether it is small enough to spell
+    whole: its ``str``, ``repr`` and JSON form visit no more than ``MAX_NODES`` values and
+    it holds no cycle. Each container is walked once, by id, with a stack, so containers
+    shared many times over, ``x1 = [x0, x0]``, ..., ``x32 = [x31, x31]``, cost what they
+    hold, not the 2**32 values their text would (#665). A leaf is a str, an int or a float,
+    or any other value but a container, by its text; a registered scalar is walked into its
+    serialized form, and its fields when it is a dataclass, which its ``repr`` writes.
+    Booleans and None are no secret"""
+    over = MAX_NODES + 1
+    sizes: dict[int, int] = {}
+    """Per container, by id: the values its whole text visits, ``over`` past the budget"""
+    kept: list[object] = []
+    """Every value met, so no id is reused by a serialized form freed along the way"""
+    leaves: list[str] = []
+    open_: set[int] = set()
+    cyclic = False
+    stack: list[tuple[object, list[object] | None]] = [(value, None)]
+    while stack:
+        node, parts = stack.pop()
+        if parts is not None:
+            open_.discard(id(node))
+            size = 1 + sum(sizes.get(id(part), over) for part in parts)
+            sizes[id(node)] = min(size, over)
+            continue
+        if id(node) in sizes:
+            continue
+        if id(node) in open_:
+            cyclic = True
+            continue
+        kept.append(node)
+        inner = _secret_parts(node, scalars)
+        if inner is None:
+            if (text := _leaf_text(node)) is not None:
+                leaves.append(text)
+            sizes[id(node)] = 1
+            continue
+        open_.add(id(node))
+        stack.append((node, inner))
+        stack.extend((part, None) for part in inner)
+    return leaves, not cyclic and sizes[id(value)] <= MAX_NODES
+
+
+def _secret_parts(value: object, scalars: ScalarRegistry) -> list[object] | None:
+    """The values ``value``'s text is made of, or None for a leaf"""
+    if (spec := scalars.for_value(value)) is not None:
+        parts = [spec.serialize(value)]
+        if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            parts += [getattr(value, f.name) for f in dataclasses.fields(value)]
+        return parts
+    if (adapter := scalars.adapters.for_value(value)) is not None:
+        return [scalars.adapters.dump(value, adapter)]
+    if isinstance(value, Enum):
+        return [value.value]
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return None
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return list(value)
+    if isinstance(value, dict):
+        return [*value.keys(), *value.values()]
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return [getattr(value, f.name) for f in dataclasses.fields(value)]
+    return None
+
+
+def _leaf_text(value: object) -> str | None:
+    """A leaf's text, None for a boolean, None, or a value with no text"""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        try:
+            return str(value)
+        except ValueError:  # an int past the digit limit: no secret is that long
+            return None
+    text = printed(value)
+    return None if text == UNPRINTABLE else text
 
 
 _PLAIN_KEY = re.compile(r"[^.\[\]\"\s]+")
