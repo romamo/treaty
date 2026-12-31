@@ -442,8 +442,8 @@ def judged_keys(raw: object, safe: object) -> object:
     so the stderr lines still mask its value (#724). ``json_safe`` writes one entry per
     entry, in order, so the two are walked side by side; ``safe`` is already cut where the
     envelope cuts it, so the walk goes no deeper. Any container ``json_safe`` walks is
-    walked: a ``Mapping``, a list or tuple subclass, an enum member's value. Other keys and
-    values stay as they are"""
+    walked: a ``Mapping``, a list, tuple or set subclass, an enum member's value. Other
+    keys and values stay as they are"""
     if type(safe) is not dict and type(safe) is not list:
         return safe
     # Only a container json_safe walked became a dict or list, so raw is no str or number
@@ -456,8 +456,10 @@ def judged_keys(raw: object, safe: object) -> object:
                 _judged_key(rk, sk): judged_keys(rv, sv)
                 for (rk, rv), (sk, sv) in zip(entries, safe.items(), strict=True)
             }
-    if type(safe) is list and isinstance(raw, (list, tuple)):
-        items = list(cast(list[object] | tuple[object, ...], raw))
+    # A set too: a hashable Mapping inside one is written as a dict in a list, in the
+    # order a second pass over the same set reads it
+    if type(safe) is list and isinstance(raw, (list, tuple, set, frozenset)):
+        items = list(cast(Collection[object], raw))
         if len(items) == len(safe):
             return [judged_keys(rv, sv) for rv, sv in zip(items, safe, strict=True)]
     return safe

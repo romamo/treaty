@@ -234,9 +234,16 @@ class Items(list[object]):
     """A list subclass, walked by json_safe as a list"""
 
 
+class Hashable(dict[object, object]):
+    """A mapping a set can hold"""
+
+    def __hash__(self) -> int:  # type: ignore[override]
+        return id(self)
+
+
 def test_a_parse_error_key_in_any_container_json_safe_walks_is_judged_by_both_texts() -> None:
-    # json_safe walks any Mapping, list or tuple subclass, and an enum member's value: a
-    # key inside one is judged as one in a dict is, as an Exit's context is (#724)
+    # json_safe walks any Mapping, list, tuple or set, and an enum member's value: a key
+    # inside one is judged as one in a dict is, as an Exit's context is (#724)
     inner: dict[object, object] = {Disguised("password"): WORD}
     for nested in (
         OrderedDict(inner),
@@ -244,6 +251,7 @@ def test_a_parse_error_key_in_any_container_json_safe_walks_is_judged_by_both_te
         MappingProxyType(inner),
         Items([inner]),
         Nested.MAPPING,
+        frozenset({Hashable(inner)}),
     ):
         for raise_it in ("ParseError", "ARG_ERROR"):
             for fmt in ("plain", "ndjson"):
