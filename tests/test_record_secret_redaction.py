@@ -2,14 +2,16 @@
 
 import io
 import json
+import pathlib
 from collections import namedtuple
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
 from treaty import App, Batch, CliExit, Ctx, Exit, Item, NoArgs, ParseError
-from treaty._redact import redacted, replacer
+from treaty._redact import redacted, replacer, scrub
 from treaty._schema import MAX_OUTPUT_DEPTH
 from treaty._values import InvalidValue
 
@@ -989,3 +991,100 @@ def test_a_caught_exits_scalar_whose_serialize_raises_is_answered_as_a_clean_one
         assert error["code"] == json.loads(clean_out)["error"]["code"]
     else:
         assert err.split(":")[:2] == clean_err.split(":")[:2]
+
+
+class Hiding(Path):
+    """A path whose ``__str__`` hides its text, which a relative one is still written by"""
+
+    def __str__(self) -> str:
+        return "elsewhere"
+
+
+def paths(text: str) -> object:
+    return {
+        "absolute": Path("/tmp") / text / "notes",
+        "relative": [Path(text) / "notes"],
+        "hiding": Hiding(text),
+    }
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+@pytest.mark.parametrize(
+    ("text", "shown"), [(SECRET, "[REDACTED]"), ("ann", "ann")], ids=["secret", "clean"]
+)
+def test_a_path_in_a_caught_exits_data_is_redacted(text: str, shown: str, fmt: str) -> None:
+    # Redacted by the text it is written as, a relative one still joined to the working
+    # directory; one with nothing to hide is written as it always was
+    status, out, err = run_caught(raising(lambda _: paths(text)), fmt)
+    assert status == 0, err
+    assert SECRET not in out + err
+    cwd = Path.cwd()
+    if fmt == "json":
+        caught = json.loads(out)["data"]["caught"]
+        assert caught == {
+            "absolute": f"/tmp/{shown}/notes",
+            "relative": [str(cwd / shown / "notes")],
+            "hiding": str(cwd / shown),
+        }
+    else:
+        assert f"caught.absolute: /tmp/{shown}/notes" in out
+        assert str(cwd / shown / "notes") in out
+
+
+def test_a_path_on_its_way_to_a_log_is_redacted_by_its_text() -> None:
+    # A log layer's walk reads a path as the text it is printed as
+    redact = replacer({SECRET})
+    assert scrub("note", {"at": Path(f"/tmp/{SECRET}")}, redact) == {"at": "/tmp/[REDACTED]"}
+    clean = Path("/tmp/ann")
+    assert scrub("note", clean, redact) is clean
+
+
+class Unreadable(Path):
+    """A path whose text can't be read"""
+
+    def __str__(self) -> str:
+        raise RuntimeError("no text")
+
+
+def test_a_path_whose_text_cant_be_read_is_redacted_whole() -> None:
+    redact = replacer({SECRET})
+    assert redacted({"at": Unreadable(f"/tmp/{SECRET}")}, redact, sets=True) == {"at": "[REDACTED]"}
+
+
+def test_a_pure_path_with_a_secret_stays_a_path_the_serializer_refuses() -> None:
+    # A clean one is refused, so one holding a secret is too, its text redacted
+    shown = redacted(pathlib.PurePosixPath(f"/tmp/{SECRET}"), replacer({SECRET}), sets=True)
+    assert isinstance(shown, pathlib.PurePath)
+    assert not isinstance(shown, Path)
+    assert str(shown) == "/tmp/[REDACTED]"
+
+
+def test_a_pure_path_with_a_secret_keeps_its_flavour() -> None:
+    # Refused under the name of the class a clean one is refused under
+    shown = redacted(pathlib.PureWindowsPath(f"C:/{SECRET}"), replacer({SECRET}), sets=True)
+    assert type(shown) is pathlib.PureWindowsPath
+    assert str(shown) == "C:\\[REDACTED]"
+
+
+class Agreeing(str):
+    """A text that says it equals anything"""
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    __hash__ = str.__hash__
+
+
+class Agreeable(Path):
+    """A path whose text says it equals its redacted form"""
+
+    def __str__(self) -> str:
+        return Agreeing(super().__str__())
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_path_whose_text_says_it_equals_anything_is_still_redacted(fmt: str) -> None:
+    # Told kept by str's own comparison, not the text's __eq__, as _kept tells a string
+    status, out, err = run_caught(raising(lambda _: {"at": Agreeable(f"/tmp/{SECRET}")}), fmt)
+    assert status == 0, err
+    assert SECRET not in out + err
