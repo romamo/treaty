@@ -1958,6 +1958,52 @@ def test_an_active_file_whose_first_entry_is_too_old_is_rotated_on_the_next_writ
     assert not (folder / "audit.2.jsonl").exists()  # the new first entry is recent
 
 
+DEEP_FIRST_LINE_SCRIPT = """\
+import sys, threading
+from pathlib import Path
+from treaty import AuditLog
+from treaty._journal import MAX_ENTRY_BYTES, Journal
+
+live = Path(sys.argv[1])
+with open(live, "w", encoding="utf-8") as handle:
+    handle.write("[" * MAX_ENTRY_BYTES + "\\n")
+outcome = []
+
+def append():
+    entry = {"timestamp": "2026-01-01T00:00:00.000Z", "command": "warn"}
+    try:
+        Journal(live, AuditLog()).append(entry)
+    except RecursionError:
+        outcome.append("RecursionError")
+    else:
+        outcome.append("ok")
+
+threading.stack_size(512 * 1024)
+worker = threading.Thread(target=append)
+worker.start()
+worker.join()
+print(outcome[0])
+"""
+
+
+def test_a_first_line_too_deep_to_decode_counts_as_unreadable_on_append(tmp_path: Path) -> None:
+    """A first line of 16 KiB of ``[`` overflows a small thread's stack when decoded: the
+    rotation check reads it as unreadable rather than raising out of the run (#721). A
+    subprocess, so the small stack is the child's, not the test process's"""
+    live = tmp_path / "audit.jsonl"
+    proc = subprocess.run(
+        [sys.executable, "-c", DEEP_FIRST_LINE_SCRIPT, str(live)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "ok", proc.stdout
+    first, second = live.read_text(encoding="utf-8").splitlines()
+    assert first == "[" * 16 * 1024 and json.loads(second)["command"] == "warn"
+
+
 def test_disk_usage_from_the_audit_log_is_bounded_even_across_unlimited_invocations(
     tmp_path: Path,
 ) -> None:
