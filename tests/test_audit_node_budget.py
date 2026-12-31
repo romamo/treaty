@@ -108,6 +108,12 @@ def _scrubbed(value: object) -> object:
     return scrub("tree", to_jsonable(value, ScalarRegistry(), base=Path("/")))
 
 
+def _nested(value: object, depth: int) -> object:
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
 def test_the_budgeted_conversion_cuts_nothing_scrub_wrote_in_full() -> None:
     # A secret-keyed subtree past the budget costs nothing, as in scrub: the value after
     # it is still written, and an argument tree under the budget is written as before
@@ -117,6 +123,7 @@ def test_the_budgeted_conversion_cuts_nothing_scrub_wrote_in_full() -> None:
         {"plain": list(range(5_000)), "deep": {"a": {"b": [1, 2, {"c": None}]}}},
         {"flat": list(range(12_000))},
         [{"secret": WORD}, *range(11_000)],
+        {"deep": _nested(list(range(20_000)), 34), "after": "kept"},
     ):
         assert _audited(value) == _scrubbed(value)
     kept = _audited({"password": list(range(20_000)), "after": "kept"})

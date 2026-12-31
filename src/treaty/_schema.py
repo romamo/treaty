@@ -29,7 +29,7 @@ from enum import Enum, Flag
 from pathlib import Path
 from typing import Any
 
-from ._envelope import CUT, UNPRINTABLE, NodeBudget, class_reads
+from ._envelope import _MAX_DEPTH, CUT, UNPRINTABLE, NodeBudget, class_reads
 from ._errors import RegistrationError, SchemaError
 from ._flags import FLAG_META
 from ._out import Binary, External, out_spec, union_of
@@ -456,9 +456,10 @@ def audit_jsonable(key: str, value: object, scalars: ScalarRegistry, *, base: Pa
     budgeted as ``scrub`` is (#613): containers shared many times over are not expanded
     without end. It counts by ``scrub``'s rule: a value under a secret-named key, the
     argument's own name or a key or field name inside it, is ``[REDACTED]``, neither
-    converted nor counted, as ``scrub`` masks it unwalked; every other item counts one.
-    So it counts no more than ``scrub`` does on the result, and a value ``scrub`` writes
-    in full is converted in full"""
+    converted nor counted, as ``scrub`` masks it unwalked; an item past ``scrub``'s depth
+    limit is ``CUT``, unconverted and uncounted, as ``scrub`` cuts it; every other item
+    counts one. So it counts no more than ``scrub`` does on the result, and a value
+    ``scrub`` writes in full is converted in full"""
     if secret_name(key):
         return REDACTED
     return _Jsonable(scalars, base, NodeBudget(), context=False, masked=True).value(value, 0)
@@ -572,13 +573,17 @@ class _Jsonable:
         # so no path is built for a value that converts. An item past the budget is CUT,
         # checked here rather than in a helper: a frame per level more would reach the
         # recursion limit before MAX_OUTPUT_DEPTH. A masked key's value is REDACTED before
-        # the budget is spent, as scrub masks it before it counts
+        # the budget is spent, as scrub masks it before it counts; with masking, an item
+        # past scrub's depth limit is CUT, unconverted and uncounted, as scrub cuts it
         budget, masked = self.budget, self.masked
+        deep = masked and depth > _MAX_DEPTH
         if isinstance(value, (list, tuple)):
             items: list[object] = []
             for i, v in enumerate(value):
                 try:
-                    items.append(CUT if budget and budget.spent() else self.value(v, depth))
+                    items.append(
+                        CUT if deep or (budget and budget.spent()) else self.value(v, depth)
+                    )
                 except SchemaError as exc:
                     exc.at = (i, *exc.at)
                     raise
@@ -589,11 +594,11 @@ class _Jsonable:
                 # In a context, a key whose __class__ read raises is no str either (#651)
                 if (self.context and not class_reads(k)) or not isinstance(k, str):
                     raise SchemaError(f"dict keys must be str, got {type(k).__name__}")
-                if masked and secret_name(k):
+                if masked and not deep and secret_name(k):
                     out[k] = REDACTED
                     continue
                 try:
-                    out[k] = CUT if budget and budget.spent() else self.value(v, depth)
+                    out[k] = CUT if deep or (budget and budget.spent()) else self.value(v, depth)
                 except SchemaError as exc:
                     exc.at = (k, *exc.at)
                     raise
@@ -601,6 +606,9 @@ class _Jsonable:
         assert dataclasses.is_dataclass(value) and not isinstance(value, type)
         fields: dict[str, object] = {}
         for f in dataclasses.fields(value):
+            if deep:
+                fields[f.name] = CUT
+                continue
             if masked and secret_name(f.name):
                 fields[f.name] = REDACTED
                 continue
