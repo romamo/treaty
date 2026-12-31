@@ -303,6 +303,27 @@ def test_an_args_parse_error_context_key_is_judged_by_both_texts_on_stderr() -> 
     assert reported["error"]["context"] == {"x": "[REDACTED]", "n": {"x": 1}}
 
 
+class EqualKeys(Mapping[object, object]):
+    """A mapping whose keys ``True`` and ``1`` are equal, as a dict's can't be"""
+
+    def __getitem__(self, key: object) -> object:
+        return WORD if isinstance(key, str) else 0
+
+    def __len__(self) -> int:
+        return 3
+
+    def __iter__(self) -> Any:
+        return iter([True, 1, Disguised("password")])
+
+
+def test_a_parse_error_key_beside_two_equal_kept_keys_is_judged_by_both_texts() -> None:
+    # json_safe keeps a True and a 1 key as they are: the second is written as its text,
+    # never over the first, so each entry is still beside the one it was made from
+    for fmt in ("plain", "ndjson"):
+        _, err = _raised("ParseError", {"n": EqualKeys()}, fmt)
+        assert WORD not in err, fmt
+
+
 class Refusing:
     def __call__(self, cmd: str, payload: Mapping[str, object]) -> object:
         raise ParseError("bad", context={Disguised("password"): WORD, "n": {Disguised("token"): 1}})

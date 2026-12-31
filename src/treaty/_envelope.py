@@ -123,8 +123,12 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
             for k, v in value.items():
                 text = key(k)
                 if not isinstance(text, str):  # a key keep_keys kept
-                    shown[text] = safe(v, depth + 1, inner)
-                    continue
+                    if text not in shown:
+                        shown[text] = safe(v, depth + 1, inner)
+                        continue
+                    # One equal to a kept key, such as 1 after True, is written as its
+                    # text, never over it: each entry stays beside its own (#724)
+                    text = printed(k)
                 # A key whose text another took, such as "1" after 1, is suffixed (#589)
                 shown[unique(text, shown)] = safe(v, depth + 1, inner)
             return shown
