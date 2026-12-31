@@ -8,6 +8,7 @@ import json
 from collections import namedtuple
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 
@@ -138,6 +139,35 @@ def test_the_ndjson_warning_line_masks_a_namedtuple_field_named_like_a_secret() 
         "message": "w",
         "context": {"nt": ["b", "[REDACTED]"], "plain": ["ok", 2]},
     }
+
+
+class Disguised(str):
+    """A key whose own ``__str__`` hides the secret name ``json.dumps`` writes (#707)"""
+
+    def __str__(self) -> str:
+        return "label"
+
+
+def test_a_log_field_masks_by_name_inside_any_mapping() -> None:
+    # A mappingproxy is walked as a dict is: json_safe writes it as one
+    app = App("probe", version="1.0.0")
+
+    @app.command("log", description="Log", danger_level="safe", exit_codes=())
+    def log(args: NoArgs, ctx: Ctx) -> Out:
+        ctx.log(
+            "seen",
+            outer={"in": MappingProxyType({"token": "hunter2"})},
+            nt=MappingProxyType({"p": Pair("hunter2", 1)}),
+            hidden=MappingProxyType({Disguised("token"): "hunter2"}),
+        )
+        return Out(1)
+
+    out, err = io.StringIO(), io.StringIO()
+    argv = ["log", "--format", "ndjson", "-vv"]
+    app.run(argv, stdin=io.StringIO(), stdout=out, stderr=err, env={}, isatty=False)
+    assert "hunter2" not in err.getvalue()
+    [line] = [json.loads(line) for line in err.getvalue().splitlines() if '"seen"' in line]
+    assert line["fields"]["nt"] == {"p": ["[REDACTED]", 1]}
 
 
 Code = namedtuple("Code", ["token"])
