@@ -220,8 +220,16 @@ def test_a_coroutine_the_garbage_collector_frees_is_reported_in_no_run() -> None
     # worker, keeping the entry on: these runs only must leave none of their own
     already = entries()
     before = warnings.showwarning
-    assert app.call("leave", {}).to_json()["warnings"] == []
-    envelope = app.call("collect", {}).to_json()
+    # An automatic collection between the runs would free the cycle before collect's
+    # own gc.collect(), so keep it off until both runs are done (#713)
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        assert app.call("leave", {}).to_json()["warnings"] == []
+        envelope = app.call("collect", {}).to_json()
+    finally:
+        if enabled:
+            gc.enable()
     assert envelope["ok"] is True
     assert unawaited(envelope) == [[own.__qualname__]]
     assert warnings.showwarning is before
