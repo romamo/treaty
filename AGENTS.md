@@ -1,4 +1,4 @@
-<!-- cli-version: 1.2.0 -->
+<!-- cli-version: 1.3.0-rc.32 -->
 # AGENTS.md
 
 Coding rules for every change in this repository: [DEVELOPMENT.md](DEVELOPMENT.md)
