@@ -117,7 +117,12 @@ def _entered(value: object, path: frozenset[int]) -> frozenset[int] | None:
 
 
 def redacted(
-    value: object, redact: Callable[[str], str], *, cut: bool = True, sets: bool = False
+    value: object,
+    redact: Callable[[str], str],
+    *,
+    cut: bool = True,
+    sets: bool = False,
+    serial: Callable[[object], object] | None = None,
 ) -> object:
     """A JSON value with the run's secret values replaced: in every string, and a number
     equal to a numeric secret (#258), mapping keys included (#262). A container that holds
@@ -131,8 +136,11 @@ def redacted(
     clean one (#641); a container met again inside itself is left as it is there, so the
     serializer refuses the cycle (#631); and a dataclass's fields are redacted too, the
     dataclass rebuilt as one of its type, so it serializes as it would have with only its
-    leaves changed (#689)"""
-    return _redacted(value, redact, frozenset(), cut, sets, _budget(cut))
+    leaves changed (#689). With ``serial``, which gives a value one step on to JSON, or
+    the value itself when it has no such step, such as a registered scalar's ``serialize=``
+    result: a value it steps on is redacted as that form, and kept as it is when nothing
+    in that form is taken out, so it serializes as it would have (#711)"""
+    return _redacted(value, redact, frozenset(), cut, sets, _budget(cut), serial)
 
 
 def _budget(cut: bool) -> NodeBudget:
@@ -149,10 +157,16 @@ def _redacted(
     cut: bool,
     sets: bool,
     budget: NodeBudget,
+    serial: Callable[[object], object] | None,
 ) -> object:
     # one id per container above, so the path's size is the depth
     if (cut and len(path) > _MAX_DEPTH) or budget.spent():
         return CUT
+    # Before a str: a str subclass may be a registered scalar with its own serialize=
+    if serial is not None and (form := serial(value)) is not value:
+        # At the value's own depth, as the serializer converts the form
+        new = _redacted(form, redact, path, cut, sets, budget, serial)
+        return value if _kept(new, form) else new
     if isinstance(value, str):
         return redact(value)
     if not isinstance(value, _CONTAINERS):
@@ -177,7 +191,7 @@ def _redacted(
         return _dataclass(
             value,
             fields,
-            [_redacted(v, redact, within, cut, sets, budget) for v in fields.values()],
+            [_redacted(v, redact, within, cut, sets, budget, serial) for v in fields.values()],
         )
     inner = _entered(value, path)
     if inner is None:
@@ -185,13 +199,15 @@ def _redacted(
     if isinstance(value, dict):
         # A list, not a generator: one frame per level, so a value as deep as treaty
         # writes is walked under the recursion limit
-        entries = [(k, _redacted(v, redact, inner, cut, sets, budget)) for k, v in value.items()]
+        entries = [
+            (k, _redacted(v, redact, inner, cut, sets, budget, serial)) for k, v in value.items()
+        ]
         return _keyed(entries, redact)
     if isinstance(value, list):
-        return [_redacted(v, redact, inner, cut, sets, budget) for v in value]
+        return [_redacted(v, redact, inner, cut, sets, budget, serial) for v in value]
     if isinstance(value, (set, frozenset)):
         items = list(value)
-        new = [_redacted(v, redact, inner, cut, sets, budget) for v in items]
+        new = [_redacted(v, redact, inner, cut, sets, budget, serial) for v in items]
         kept = _kept_set(value, new) if sets and not _kept(new, items) else None
         return _set(value, items, new) if kept is None else kept
     old = _items(value)
@@ -199,7 +215,7 @@ def _redacted(
         return REDACTED
     if _field_names(value):  # rebuilt by _make in storage order, as _scrub reads it (#602)
         old = list(tuple.__iter__(value))
-    return _tuple(value, old, [_redacted(v, redact, inner, cut, sets, budget) for v in old])
+    return _tuple(value, old, [_redacted(v, redact, inner, cut, sets, budget, serial) for v in old])
 
 
 _CONTAINERS = (dict, list, tuple, set, frozenset)
