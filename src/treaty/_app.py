@@ -5527,8 +5527,11 @@ class _Run:
     ) -> None:
         """A JSON object in JSON and NDJSON mode, ``message key=value`` otherwise, with the
         trace"""
-        # json_safe cut each field from its own root, as on main: not cut a level sooner (#584)
-        safe = scrub_fields({k: json_safe(v) for k, v in fields.items()}, redact, cut=False)
+        # json_safe cut each field from its own root, as on main: not cut a level sooner (#584).
+        # logged: a dataclass, written as its text, has its credential-named fields masked
+        # there, as on the warning and error lines (REQ-F-034, #749)
+        made = {k: json_safe(v, logged=True) for k, v in fields.items()}
+        safe = scrub_fields(made, redact, cut=False)
         if mode in MACHINE:
             record = {"level": level.value, "message": redact(message), "fields": safe}
             if self.trace_id is not None:
