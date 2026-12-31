@@ -166,7 +166,16 @@ def _redacted(
         within = _entered(value, path)
         if within is None:
             return value
-        return _dataclass(value, lambda v: _redacted(v, redact, within, cut, sets, budget))
+        fields = _fields(value)
+        if fields is None:
+            return REDACTED
+        # Walked here, not in a helper: a frame per level more than the serializer takes
+        # would reach the recursion limit on a chain it writes
+        return _dataclass(
+            value,
+            fields,
+            [_redacted(v, redact, within, cut, sets, budget) for v in fields.values()],
+        )
     inner = _entered(value, path)
     if inner is None:
         return value if sets else CYCLE
@@ -198,19 +207,25 @@ def _is_dataclass(value: object) -> bool:
     return dataclasses.is_dataclass(type(value))
 
 
-def _dataclass(value: object, redact: Callable[[object], object]) -> object:
-    """A dataclass with its fields redacted (#689): left as it is with nothing to hide, so
-    a scalar's ``serialize=`` still gets it, else one of its type holding the redacted
-    fields, made without running its ``__init__`` or ``__post_init__``, frozen or slotted
-    as it is. Its field reads and a field's own descriptor are user code: when one raises,
-    its fields can't be told, so the whole value is written as ``[REDACTED]``, as a tuple
-    subclass whose ``__iter__`` raises is (#578), and the run goes on"""
+def _fields(value: object) -> dict[str, object] | None:
+    """A dataclass's fields by name, each read once. None when a read raises: its field
+    reads are user code, and its fields can't be told, so the whole value is written as
+    ``[REDACTED]``, as a tuple subclass whose ``__iter__`` raises is (#578), and the run
+    goes on"""
     try:
         names = [f.name for f in dataclasses.fields(value)]  # type: ignore[arg-type]
-        old = [getattr(value, name) for name in names]
+        return {name: getattr(value, name) for name in names}
     except Exception:  # noqa: BLE001 - a dataclass's attribute reads are user code
-        return REDACTED
-    new = [redact(item) for item in old]
+        return None
+
+
+def _dataclass(value: object, fields: dict[str, object], new: list[object]) -> object:
+    """A dataclass whose ``fields`` were redacted as ``new`` (#689): left as it is with
+    nothing to hide, so a scalar's ``serialize=`` still gets it, else one of its type
+    holding the redacted fields, made without running its ``__init__`` or
+    ``__post_init__``, frozen or slotted as it is. When a field's own descriptor, or its
+    class's layout, refuses them, the whole value is written as ``[REDACTED]``"""
+    names, old = list(fields), list(fields.values())
     if all(map(_kept, new, old, strict=True)):
         return value
     try:

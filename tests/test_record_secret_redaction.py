@@ -10,6 +10,7 @@ import pytest
 
 from treaty import App, Batch, CliExit, Ctx, Exit, Item, NoArgs, ParseError
 from treaty._redact import redacted, replacer
+from treaty._schema import MAX_OUTPUT_DEPTH
 from treaty._values import InvalidValue
 
 SECRET = "tok-9f8e7d6c5b4a"
@@ -775,6 +776,27 @@ def test_redacted_with_sets_keeps_a_dataclass_of_its_type() -> None:
     shown = redacted([Kept("ann", f"seen {SECRET}"), clean], replacer({SECRET}), sets=True)
     assert shown == [Kept("ann", "seen [REDACTED]"), clean]
     assert isinstance(shown, list) and shown[1] is clean
+
+
+@dataclass(frozen=True, slots=True)
+class Chained:
+    note: str
+    child: object
+
+
+def chained(text: str) -> object:
+    node: object = "clean leaf"
+    for _ in range(MAX_OUTPUT_DEPTH - 50):
+        node = Chained("n", node)
+    return {"deep": node}
+
+
+def test_a_caught_exits_deep_clean_dataclass_chain_is_written_as_on_main() -> None:
+    # The redaction walk takes no more frames per dataclass than the serializer does, so
+    # a chain the serializer writes is never a RecursionError there
+    status, out, err = run_caught(raising(chained), "json")
+    assert status == 0, err
+    assert json.loads(out)["data"]["caught"]["deep"]["note"] == "n"
 
 
 def listed(text: str) -> object:
