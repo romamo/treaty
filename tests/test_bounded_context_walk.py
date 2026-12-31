@@ -86,6 +86,33 @@ print(json.dumps([
 """
 
 
+COMBINED = """
+import io, json, sys
+from dataclasses import dataclass
+from treaty import App, Ctx, Flag, ParseError
+
+@dataclass(frozen=True, slots=True)
+class Args:
+    layout: str = Flag(default="json", description="Format")
+
+    def __post_init__(self) -> None:
+        raise ParseError.combine(
+            [ParseError(f"e{i}", context={"v": list(range(6000))}) for i in range(3)]
+        )
+
+app = App("probe", version="1.0.0")
+
+@app.command("get", description="Get", danger_level="safe", exit_codes=())
+def get(args: Args, ctx: Ctx) -> dict[str, bool]:
+    return {}
+
+out, err = io.StringIO(), io.StringIO()
+code = app.run(["get", "--format", sys.argv[1]], stdin=io.StringIO(), stdout=out,
+               stderr=err, env={}, isatty=False)
+print(json.dumps([code, out.getvalue(), err.getvalue()]))
+"""
+
+
 def _run(code: str, *argv: str) -> str:
     done = subprocess.run(
         [sys.executable, "-c", code, *argv],
@@ -133,6 +160,39 @@ def test_the_redaction_walks_cut_a_shared_chain_and_let_no_secret_through() -> N
     for shown in json.loads(out):
         assert "[REDACTED]" in json.dumps(shown)
         assert '"..."' in json.dumps(shown)
+
+
+def _combined_envelope(form: str) -> dict[str, object]:
+    code, out, err = json.loads(_run(COMBINED, form))
+    assert code == 2, err
+    text = out if form == "json" else err.splitlines()[-1]
+    envelope = json.loads(text)
+    assert isinstance(envelope, dict)
+    return envelope
+
+
+def test_a_combined_error_past_the_budget_keeps_each_entry_a_mapping() -> None:
+    # The items share one budget: once it runs out, an entry's values are cut to "...",
+    # never the entry itself, so the envelope is written (#744)
+    for form in ("json", "ndjson"):
+        error = _combined_envelope(form)["error"]
+        assert isinstance(error, dict)
+        assert error["code"] == "ARG_ERROR"
+        first, second, third = error["errors"]
+        assert first["message"] == "e0"
+        assert first["context"] == {"v": list(range(6000))}
+        assert second["message"] == "e1"
+        assert second["context"]["v"][0] == 0
+        assert second["context"]["v"][-1] == "..."
+        assert third == {"message": "...", "context": "..."}
+
+
+def test_a_combined_error_past_the_budget_writes_its_plain_lines() -> None:
+    code, out, err = json.loads(_run(COMBINED, "plain"))
+    assert code == 2, err
+    assert "Validation failed: 3 errors" in err
+    assert "- e0" in err
+    assert "- ..." in err
 
 
 def _chain(levels: int) -> list[object]:
