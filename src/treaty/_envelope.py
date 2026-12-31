@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import operator
 import re
 import sys
 from collections.abc import Collection, Iterator, Mapping, Sequence
@@ -131,6 +132,67 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
         return [safe(v, depth + 1, inner) for v in value]
 
     return safe(value, 0, frozenset())
+
+
+def masked_by_name(value: object) -> object:
+    """``value`` with each mapping value whose key names a secret by either of its texts
+    (``key_name``, #694) ``[REDACTED]``, for a log layer: read before the value is made
+    JSON, where ``json_safe`` writes a ``str`` subclass key by its ``str`` alone (#707).
+    The value itself when nothing is masked, so its JSON is as before. Walked as
+    ``json_safe`` walks it: past its depth limit or node budget the rest is ``...``, and a
+    container met again inside itself is ``[CYCLE]``, as it writes them, so the
+    conversion after never walks into an unmasked copy. An object whose ``__class__`` read
+    raises is left for it to write as its placeholder"""
+    # Imported here, not at the top: _redact imports this module
+    from ._redact import CYCLE, REDACTED, _entered, _items, _set, _tuple, key_name, secret_name
+
+    budget = NodeBudget()
+    hidden = False
+
+    def masked() -> str:
+        nonlocal hidden
+        hidden = True
+        return REDACTED
+
+    def same(new: list[object], old: list[object]) -> bool:
+        # Told by identity, never an item's own __eq__, which is user code
+        return all(map(operator.is_, new, old, strict=True))
+
+    def secret_key(key: object) -> bool:
+        # A key whose __class__ read raises is written as [UNPRINTABLE], no secret name
+        return class_reads(key) and secret_name(key_name(key))
+
+    def walk(value: object, depth: int, path: frozenset[int]) -> object:
+        if depth > _MAX_DEPTH or budget.spent():
+            return CUT
+        # Any Mapping, not only a dict: json_safe walks a mappingproxy's keys too
+        if not class_reads(value) or not isinstance(value, (Mapping, list, tuple, set, frozenset)):
+            return value
+        inner = _entered(value, path)
+        if inner is None:
+            return CYCLE
+        if isinstance(value, Mapping):
+            pairs = list(value.items())
+            # A list, not a generator: one frame per level, as the redaction walks take
+            shown = [masked() if secret_key(k) else walk(v, depth + 1, inner) for k, v in pairs]
+            if same(shown, [v for _, v in pairs]):
+                return value
+            return {k: new for (k, _), new in zip(pairs, shown, strict=True)}
+        if isinstance(value, (list, set, frozenset)):
+            old = list(value)
+            new = [walk(v, depth + 1, inner) for v in old]
+            if same(new, old):
+                return value
+            return new if isinstance(value, list) else _set(value, old, new)
+        items = _items(value)
+        if items is None:  # a tuple subclass whose own __iter__ raises
+            return value
+        new = [walk(v, depth + 1, inner) for v in items]
+        return value if same(new, items) else _tuple(value, items, new)
+
+    shown = walk(value, 0, frozenset())
+    # Nothing masked: the value as it is, cut and cycles left to the conversion
+    return shown if hidden else value
 
 
 def unique(key: str, taken: Collection[object]) -> str:
