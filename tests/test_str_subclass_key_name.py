@@ -7,6 +7,7 @@ import io
 import json
 from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from treaty import App, Ctx, Exit, NoArgs, ParseError
@@ -221,6 +222,8 @@ LOG_FIELDS = [
     ({"in": {Disguised("password"): WORD}}, {"in": {"x": "[REDACTED]"}}),
     ({"in": [{Named("label"): WORD}]}, {"in": [{"password": "[REDACTED]"}]}),
     ({Unprintable("password"): WORD}, {"[UNPRINTABLE]": "[REDACTED]"}),
+    # Any Mapping, not only a dict: json_safe walks a mappingproxy too
+    ({"in": MappingProxyType({Disguised("password"): WORD})}, {"in": {"x": "[REDACTED]"}}),
     ({Disguised("label"): WORD, "k": 1}, {"x": WORD, "k": 1}),
 ]
 

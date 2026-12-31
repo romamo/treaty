@@ -165,12 +165,13 @@ def masked_by_name(value: object) -> object:
     def walk(value: object, depth: int, path: frozenset[int]) -> object:
         if depth > _MAX_DEPTH or budget.spent():
             return CUT
-        if not class_reads(value) or not isinstance(value, (dict, list, tuple, set, frozenset)):
+        # Any Mapping, not only a dict: json_safe walks a mappingproxy's keys too
+        if not class_reads(value) or not isinstance(value, (Mapping, list, tuple, set, frozenset)):
             return value
         inner = _entered(value, path)
         if inner is None:
             return CYCLE
-        if isinstance(value, dict):
+        if isinstance(value, Mapping):
             pairs = list(value.items())
             # A list, not a generator: one frame per level, as the redaction walks take
             shown = [masked() if secret_key(k) else walk(v, depth + 1, inner) for k, v in pairs]
