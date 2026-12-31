@@ -4231,26 +4231,59 @@ def _context_name(key: object) -> str:
 def _judged_context(error: ErrorDetail) -> dict[object, object]:
     """An error's context with each value scrubbed under its key's secret name, read
     before ``json_safe`` turns a nested key into its ``str`` and loses its own text (#708).
-    Its keys stay as they are, so the context is written with the same keys as before"""
+    Its keys stay as they are, so the context is written with the same keys as before. A
+    dataclass, which ``json_safe`` writes as its text, has its credential-named fields
+    masked in it (#745): read from ``_logged`` when the context was made JSON before"""
     return {
         raw: value
         if (error.code, _context_key(raw)) in NAME_CONTEXT
-        else scrub(_context_name(raw), value)
-        for raw, value in error.context.items()
+        else scrub(_context_name(raw), value, texts=True)
+        for raw, value in _stderr_context(error).items()
     }
 
 
-def _judged_warning(warning: WarningDetail) -> dict[str, object]:
+def _stderr_context(error: ErrorDetail) -> Mapping[str, object]:
+    """An error's context as the stderr lines start from: its ``_logged`` form when it has
+    one (#745), else the context itself"""
+    return error.context if error._logged is None else error._logged
+
+
+def _logged_context(
+    raw: Mapping[str, object],
+    shown: Mapping[str, object],
+    redact: Callable[[str], str] | None,
+    *,
+    keep_keys: bool = False,
+) -> dict[str, object] | None:
+    """``raw``, a context made JSON as ``shown`` for the envelope, as the stderr lines
+    write it: made JSON the same way but with a dataclass that hides something written
+    with its credential-named fields masked (``json_safe(logged=True)``, #745), and
+    redacted by ``redact`` as ``shown`` was. None when that is ``shown``, as it is
+    without such a dataclass"""
+    logged = json_safe(dict(raw), keep_keys=keep_keys, logged=True)
+    if redact is not None:
+        logged = redacted(logged, redact)
+    assert isinstance(logged, dict)
+    return None if logged == shown else logged
+
+
+def _judged_warning(
+    warning: WarningDetail, logged: Mapping[str, object] | None
+) -> dict[str, object]:
     """A warning as its ``--format ndjson`` line on stderr writes it: its context masked
     by key name at any depth, as an error's context is on that log layer (REQ-F-034,
     #723). treaty's own warnings put no names under a credential-named key, so none is
-    exempt, as ``NAME_CONTEXT``'s fields are for errors. The envelope's ``warnings`` on
-    stdout keep their values: stdout is not redacted by name"""
+    exempt, as ``NAME_CONTEXT``'s fields are for errors. A dataclass, which ``ctx.warn``
+    wrote as its text, is written with its credential-named fields masked, from
+    ``logged``, the run's form of that context for this line (#745). The envelope's
+    ``warnings`` on stdout keep their values: stdout is not redacted by name"""
     reported = warning.to_json()
     context = reported.get("context")
+    if context and logged is not None:
+        context = dict(logged)
     if isinstance(context, dict):
         reported["context"] = {
-            key: scrub(_context_name(key), value) for key, value in context.items()
+            key: scrub(_context_name(key), value, texts=True) for key, value in context.items()
         }
     return reported
 
@@ -4605,6 +4638,12 @@ class _Run:
         self._shown: tuple[tuple[object, ...], list[WarningDetail]] | None = None
         """``warnings`` as envelopes carry them, redacted, with the invocation state they
         were redacted for: a stream's every event carries them, each redacted once"""
+        self._warning_lines_held: dict[int, tuple[WarningDetail, dict[str, object]]] = {}
+        """A ``ctx.warn`` warning's context as its ``--format ndjson`` line on stderr writes
+        it, by the ``id`` of the warning and of each redacted copy envelopes carry, when a
+        dataclass in it hid something (#745): kept here, beside the warning, never in it,
+        so ``WarningDetail`` stays as it is. The warning is held too, so its ``id`` is
+        never another's"""
         self.current: Command | None = None
         """The command being answered, for ``meta.command`` and ``meta.schema_version``"""
         self.pinned: SchemaVersion | None = None
@@ -5430,7 +5469,11 @@ class _Run:
             raise ValueError(f"warning code {code!r} is not UPPER_SNAKE_CASE")
         safe = json_safe(dict(context))
         assert isinstance(safe, dict)
-        self.warnings.append(WarningDetail(code, message, context=safe))
+        warning = WarningDetail(code, message, context=safe)
+        logged = _logged_context(context, safe, None)
+        if logged is not None:
+            self._warning_lines_held[id(warning)] = (warning, logged)
+        self.warnings.append(warning)
 
     def _teardown_failed(self, command: Command, args: object) -> Callable[[str, Exception], None]:
         """A failed ``release`` or ``cleanup=``: the traceback on stderr and a
@@ -5664,8 +5707,20 @@ class _Run:
         for warning in source[len(shown) :]:
             context = redacted(dict(warning.context), redact)
             assert isinstance(context, dict)
-            shown.append(WarningDetail(warning.code, redact(warning.message), context=context))
+            redone = WarningDetail(warning.code, redact(warning.message), context=context)
+            logged = self._logged_warning(warning)
+            if logged is not None:
+                # The stderr line's form too, redacted as the envelope's is (#745)
+                logged = cast(dict[str, object], redacted(logged, redact))
+                self._warning_lines_held[id(redone)] = (redone, logged)
+            shown.append(redone)
         return tuple(shown)
+
+    def _logged_warning(self, warning: WarningDetail) -> dict[str, object] | None:
+        """``warning``'s context as its stderr line writes it, when ``_warning_lines_held``
+        holds one for this very warning (#745)"""
+        held = self._warning_lines_held.get(id(warning))
+        return None if held is None or held[0] is not warning else held[1]
 
     def arg_error(self, exc: ParseError, *, code: str | None = None, **kw: Any) -> Envelope:
         # An args __post_init__, a scalar's parse= or an exec_fallback may pass anything
@@ -5687,6 +5742,7 @@ class _Run:
         entry = self.app.exits.framework(FrameworkCode.ARG_ERROR)
         message, context, suggestion = exc.message, exc.context, exc.suggestion
         items = exc.items()
+        logged: dict[str, object] | None = None
         if isinstance(exc, ArgsRefused):
             # An args __post_init__ or a scalar's parse= is user code: its message may
             # quote a secret value it was given, which stdout never carries (#165)
@@ -5696,7 +5752,9 @@ class _Run:
             message = redact(message)
             suggestion = None if suggestion is None else redact(suggestion)
             # json_safe bounds the depth the redaction walks, as the envelope's own does
+            raw = context
             context = cast(dict[str, object], redacted(json_safe(context), redact))
+            logged = _logged_context(raw, context, redact)
             items = cast(list[dict[str, object]], redacted(json_safe(items), redact))
         corrected = context.get("corrected_input")
         return self._envelope(
@@ -5711,6 +5769,7 @@ class _Run:
                 fix_required="correct the arguments and reissue",
                 errors=items,
                 corrected_input=corrected if isinstance(corrected, str) else None,
+                _logged=logged,
             ),
             **kw,
         )
@@ -5775,14 +5834,20 @@ class _Run:
         return self._crashed(command, values, exc.cause, started or self.started, meta or {})
 
     def after_start(
-        self, exc: ParseError, *, redact: Callable[[str], str] | None = None, **kw: Any
+        self,
+        exc: ParseError,
+        *,
+        redact: Callable[[str], str] | None = None,
+        logged: Mapping[str, object] | None = None,
+        **kw: Any,
     ) -> Envelope:
         """A ``ParseError`` from a handler or a resource's ``acquire``: user code already
         ran, so exit 2 would promise an agent a side-effect-free failure it cannot have
         (REQ-F-002). Phase 1 checks belong in the args ``__post_init__``. ``redact`` is the
         run's redactor for a ``ParseError`` raised there, whose message, context, and
         suggestion may hold a secret value, as a handler's ``Exit.ARG_ERROR`` is redacted
-        (#606, #609)"""
+        (#606, #609). ``logged`` is the context as the stderr lines write it, for a
+        context the caller already made JSON (#745)"""
         misplaced = self._misplaced_external("a ParseError", exc.context, kw)
         if misplaced is not None:
             return misplaced
@@ -5809,8 +5874,10 @@ class _Run:
             suggestion = _redact_text(suggestion, redact)
             # json_safe bounds the depth the redaction walks, as the envelope's own does;
             # keep_keys leaves a True or None key for the terminal to spell as JSON does
+            raw = context
             safe = json_safe(context, keep_keys=True)
             context = cast(dict[str, object], redacted(safe, redact))
+            logged = _logged_context(raw, context, redact, keep_keys=True)
         return self._envelope(
             entry.code.value,
             error=ErrorDetail(
@@ -5822,6 +5889,7 @@ class _Run:
                 phase="execution",
                 fix_required="correct the arguments; the command author should move this "
                 "check into the args dataclass's __post_init__ so it runs before any side effect",
+                _logged=logged,
             ),
             **kw,
         )
@@ -6012,7 +6080,8 @@ class _Run:
             untrusted = True
             if not self.unprotected:
                 context = cast(dict[str, object], tagged(context))
-            error = dataclasses.replace(error, context=context)
+            # The stderr form was made from the context before it was masked and tagged
+            error = dataclasses.replace(error, context=context, _logged=None)
         if masked:
             warnings.append(_masked_warning(masked))
         if untrusted and not self.unprotected:
@@ -7171,18 +7240,19 @@ class _Run:
         suggestion = _redact_text(exc.suggestion, redact)
         # After the check above, as a ParseError's: json_safe bounds the depth the
         # redaction walks, and keep_keys leaves a key for the terminal to spell as JSON does
-        context = redacted(json_safe(exc.context, keep_keys=True), redact)
+        context = cast(dict[str, object], redacted(json_safe(exc.context, keep_keys=True), redact))
         return self._envelope(
             entry.code.value,
             error=ErrorDetail(
                 code=exc.code,
                 message=_redact_text(exc.message, redact),
                 retryable=False,
-                context=cast(dict[str, object], context),
+                context=context,
                 suggestion=suggestion,
                 fix_required=suggestion,
                 phase="execution",
                 alternatives=exc.alternatives or None,
+                _logged=_logged_context(exc.context, context, redact, keep_keys=True),
             ),
             started=started,
             meta=meta,
@@ -7337,12 +7407,12 @@ class _Run:
                     f"{type(message).__qualname__}; messages are text"
                 )
                 return self._broken(command, "INVALID_EXIT", message, started, meta)
+            shown = cast(dict[str, object], redacted(json_safe(exc.context), redact))
             rejected = ParseError(
-                message,
-                context=cast(dict[str, object], redacted(json_safe(exc.context), redact)),
-                suggestion=_redact_text(exc.suggestion, redact),
+                message, context=shown, suggestion=_redact_text(exc.suggestion, redact)
             )
-            return self.after_start(rejected, started=started, meta=meta)
+            logged = _logged_context(exc.context, shown, redact)
+            return self.after_start(rejected, logged=logged, started=started, meta=meta)
         # The codes the manifest lists for this command without a declaration; any other
         # framework code (NOT_FOUND, RATE_LIMITED, ...) must be declared like a custom one
         allowed = {ExitCodeName(c.name) for c in implicit_exit_codes(command)}
@@ -8220,7 +8290,7 @@ class _Run:
                     self.err.write(visible(f"  - {where}{item['message']}") + "\n")
             elif not rows:
                 # The rows, when there are some, say what the context's names would
-                context = envelope.error.context
+                context = _stderr_context(error)
                 if error._external and not self.unprotected:
                     # The context _protected tagged: one line instead of the tags (#198)
                     context = cast(dict[str, object], untagged(context))
@@ -8232,7 +8302,7 @@ class _Run:
                     masked: object = (
                         value
                         if (error.code, key) in NAME_CONTEXT
-                        else scrub(_context_name(raw), value)
+                        else scrub(_context_name(raw), value, texts=True)
                     )
                     # printed: a str subclass key's __str__ is user code, and may raise
                     line = f"  {printed(key)}: {_context_text(masked)}"
@@ -8303,7 +8373,8 @@ class _Run:
                     fresh.append(warning)
                     self.ndjson_shown[key] += 1
         for warning in fresh:
-            line = json.dumps(_judged_warning(warning), separators=(",", ":"))
+            judged = _judged_warning(warning, self._logged_warning(warning))
+            line = json.dumps(judged, separators=(",", ":"))
             self.err.write(line + "\n", Level.WARN)
 
     def _warning_lines(self, envelope: Envelope) -> None:
