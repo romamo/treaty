@@ -6,11 +6,13 @@ import dataclasses
 import json
 import math
 import re
+import reprlib
 import sys
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
-from typing import IO
+from types import SimpleNamespace
+from typing import IO, Any, cast
 from urllib.parse import urlsplit, urlunsplit
 
 from ._errors import RegistrationError
@@ -52,11 +54,165 @@ UNPRINTABLE = "[UNPRINTABLE]"
 
 def printed(value: object) -> str:
     """``value``'s text, or ``[UNPRINTABLE]`` when its ``__str__`` raises: never part of
-    its text, nor its ``repr``"""
+    its text, nor its ``repr``. A tuple, list, dict, or set, or a dataclass whose text is
+    the ``__repr__`` ``dataclasses`` wrote, is spelled part by part within a node budget:
+    as ``str()`` spells it, cut with ``...`` once the budget is spent, so a part shared
+    many times over, as in ``x1 = (x0, x0)``, ..., ``x31 = (x30, x30)``, is not spelled
+    2**31 times (#693)"""
     try:
-        return str(value)
-    except Exception:  # noqa: BLE001 - an object's __str__ is user code
+        out: list[str] = []
+        # str() of these is their repr, which _parts splits; the builtins' __str__ is it too
+        plain = _owner(type(value), "__str__")[0] is object
+        root = _parts(value, out) if plain else None
+        return str(value) if root is None else _spelled(root, id(value), out)
+    except Exception:  # noqa: BLE001 - an object's __str__, and its parts' __repr__, are user code
         return UNPRINTABLE
+
+
+def _spelled(root: Iterator[object], entered: int, out: list[str]) -> str:
+    """The ``repr`` of the value with id ``entered`` whose parts ``root`` yields, built
+    without recursion: each part ``_parts`` splits is entered, any other is its own
+    ``repr``. A part met again inside itself is written as its ``repr`` writes it there,
+    such as ``[...]``; once ``MAX_NODES`` parts are spelled, the text ends with ``...``.
+    One nested deeper than the interpreter's recursion limit is ``[UNPRINTABLE]``, as
+    ``str()``, which recurses, finds it"""
+    budget = NodeBudget()
+    budget.spent()  # the value itself
+    stack = [(root, entered)]
+    path = {entered}
+    deepest = sys.getrecursionlimit()
+    while stack:
+        if len(stack) > deepest:
+            return UNPRINTABLE
+        parts, top = stack[-1]
+        part = next(parts, _DONE)
+        if part is _DONE:
+            stack.pop()
+            path.discard(top)
+            continue
+        if budget.spent():
+            out.append(CUT)
+            break
+        inner = _parts(part, out)
+        if inner is None:
+            out.append(repr(part))
+        elif id(part) in path:
+            out.append(_LOOPED.get(type(part), "..."))
+        else:
+            stack.append((inner, id(part)))
+            path.add(id(part))
+    return "".join(out)
+
+
+_DONE = object()
+# What each repr writes for itself met again inside itself; a dataclass's writes ``...``
+_LOOPED: dict[type, str] = {
+    tuple: "(...)",
+    list: "[...]",
+    dict: "{...}",
+    set: "set(...)",
+    frozenset: "frozenset(...)",
+}
+
+
+def _parts(value: object, out: list[str]) -> Iterator[object] | None:
+    """The parts of ``value``'s ``repr``, in order, each yielded when its text is due, the
+    text between them appended to ``out``; None for a value spelled by its own ``repr``.
+    Only the exact builtin types: a subclass's own ``__repr__`` is user code"""
+    kind = type(value)
+    if kind is tuple or kind is list:
+        return _items(cast(Sequence[object], value), kind is tuple, out)
+    if kind is dict:
+        return _entries(cast(dict[object, object], value), out)
+    if kind is set or kind is frozenset:
+        return _members(cast(Collection[object], value), kind is frozenset, out)
+    names = _repr_fields(value)
+    return None if names is None else _fields(value, names, out)
+
+
+def _items(value: Sequence[object], is_tuple: bool, out: list[str]) -> Iterator[object]:
+    out.append("(" if is_tuple else "[")
+    for i, item in enumerate(value):
+        if i:
+            out.append(", ")
+        yield item
+    out.append((",)" if len(value) == 1 else ")") if is_tuple else "]")
+
+
+def _entries(value: dict[object, object], out: list[str]) -> Iterator[object]:
+    out.append("{")
+    for i, (k, v) in enumerate(value.items()):
+        if i:
+            out.append(", ")
+        yield k
+        out.append(": ")
+        yield v
+    out.append("}")
+
+
+def _members(value: Collection[object], frozen: bool, out: list[str]) -> Iterator[object]:
+    members = list(value)  # as set's repr reads them, once
+    name = "frozenset" if frozen else "set"
+    if not members:
+        out.append(f"{name}()")
+        return
+    out.append("frozenset({" if frozen else "{")
+    for i, member in enumerate(members):
+        if i:
+            out.append(", ")
+        yield member
+    out.append("})" if frozen else "}")
+
+
+def _fields(value: object, names: tuple[str, ...], out: list[str]) -> Iterator[object]:
+    """The parts of a dataclass's generated ``repr``, read as it reads them"""
+    out.append(f"{value.__class__.__qualname__}(")
+    for i, name in enumerate(names):
+        out.append(f"{', ' if i else ''}{name}=")
+        yield getattr(value, name)
+    out.append(")")
+
+
+# The code of every function reprlib.recursive_repr wraps another in, as dataclasses does
+_RECURSIVE_REPR = reprlib.recursive_repr()(repr).__code__
+
+
+def _repr_fields(value: object) -> tuple[str, ...] | None:
+    """The names of the fields the ``__repr__`` of ``value``'s class writes, when
+    ``dataclasses`` wrote it; None for any other ``__repr__``, such as one a dataclass's
+    class body or a subclass defines, which is user code. The class is read through its
+    own namespaces, never the instance's or a metaclass's ``__getattribute__``, which
+    ``repr`` doesn't run for it"""
+    _, own = _owner(type(value), "__repr__")
+    method = own["__repr__"]
+    params = own.get("__dataclass_params__")
+    declared = own.get("__dataclass_fields__")
+    wrapped = getattr(method, "__wrapped__", None)
+    code = getattr(wrapped, "__code__", None)
+    if (
+        params is None
+        or not params.repr
+        or not isinstance(declared, dict)
+        or getattr(method, "__code__", None) is not _RECURSIVE_REPR
+        or code is None
+        or code.co_filename != "<string>"
+        or code.co_qualname != "__create_fn__.<locals>.__repr__"
+    ):
+        return None
+    # The fields of the class that wrote it, read from its namespace as dataclasses.fields
+    # reads them, ClassVar and InitVar left out, then those it shows
+    listed = dataclasses.fields(cast(Any, SimpleNamespace(__dataclass_fields__=declared)))
+    return tuple(f.name for f in listed if f.repr)
+
+
+def _owner(cls: type, name: str) -> tuple[type, Mapping[str, Any]]:
+    """The first class of ``cls``'s method resolution order that defines ``name``, and its
+    namespace; ``object`` defines every name this module looks up"""
+    for owner in type.__getattribute__(cls, "__mro__"):
+        own: Mapping[str, Any] = type.__getattribute__(owner, "__dict__")
+        if name in own:
+            return owner, own
+    return object, type.__getattribute__(object, "__dict__")
 
 
 def class_reads(value: object) -> bool:
