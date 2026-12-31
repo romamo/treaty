@@ -442,7 +442,8 @@ def to_jsonable(
     holds itself, or nests deeper than ``MAX_OUTPUT_DEPTH``, has no JSON form. The
     ``SchemaError`` raised carries in ``at`` the keys and indexes of the part that failed.
     With ``context``, an error's context: a value whose type can't be read, its
-    ``__getattribute__`` raising, is written as ``[UNPRINTABLE]`` (#651). With a
+    ``__getattribute__`` raising, is written as ``[UNPRINTABLE]`` (#651); in data it has
+    no JSON form (#750). With a
     ``budget``, for an error's context, the items past it are ``CUT``, unconverted:
     containers shared many times over are not expanded without end (#598). It counts what
     ``redacted`` counts on the result, and also the items past the depth limit, which
@@ -508,9 +509,12 @@ class _Jsonable:
         """The containers being converted, by id, from the root down to the current one"""
 
     def value(self, value: object, depth: int) -> object:
-        # isinstance reads __class__ through the value's __getattribute__, user code (D-2)
-        if self.context and not class_reads(value):
-            return UNPRINTABLE
+        # isinstance reads __class__ through the value's __getattribute__, user code (D-2):
+        # a placeholder in a context, refused in data (#750), before any scalar lookup
+        if not class_reads(value):
+            if self.context:
+                return UNPRINTABLE
+            raise SchemaError("cannot serialize a value whose class can't be read")
         scalars = self.scalars
         # A registered scalar first: a str or int subclass has its own serialize=
         if (spec := scalars.for_value(value)) is not None:
@@ -613,8 +617,8 @@ class _Jsonable:
         if isinstance(value, dict):
             out: dict[str, object] = {}
             for k, v in value.items():
-                # In a context, a key whose __class__ read raises is no str either (#651)
-                if (self.context and not class_reads(k)) or not isinstance(k, str):
+                # A key whose __class__ read raises is no str either (#651, #750)
+                if not class_reads(k) or not isinstance(k, str):
                     raise SchemaError(f"dict keys must be str, got {type(k).__name__}")
                 # read by both texts of a str subclass, as scrub reads a key (#694)
                 if masked and not deep and secret_name(key_name(k)):
