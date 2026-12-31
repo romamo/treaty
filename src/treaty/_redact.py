@@ -22,7 +22,6 @@ from ._envelope import (
     CUT,
     UNPRINTABLE,
     NodeBudget,
-    Shown,
     printed,
     strip_7bit_escapes,
     strip_escapes,
@@ -169,10 +168,6 @@ def _redacted(
         # At the value's own depth, as the serializer converts the form
         new = _redacted(form, redact, path, cut, sets, budget, serial)
         return value if _kept(new, form) else new
-    if isinstance(value, Shown):
-        # Both texts redacted, so the stderr line still has the masked one (#745)
-        text, logged = redact(value), redact(value.logged)
-        return value if _kept(text, value) and _kept(logged, value.logged) else Shown(text, logged)
     if isinstance(value, str):
         return redact(value)
     if isinstance(value, PurePath):
@@ -505,8 +500,7 @@ def _scrub(
     if budget.spent():
         return CUT
     if isinstance(value, str):
-        # A dataclass json_safe already wrote as its text, the masked text it carries
-        return redact(value.logged if texts and isinstance(value, Shown) else value)
+        return redact(value)
     if isinstance(value, PurePath):
         return _path(value, redact, sets=False)
     if not isinstance(value, _CONTAINERS):
@@ -575,7 +569,8 @@ def logged_text(value: object, path: frozenset[int], budget: NodeBudget) -> str 
     if not dataclass:
         return None
     text = _dataclass_text(value, _unchanged, path, True, budget)
-    return None if text is value else cast(str, text)
+    # A plain str: _Text writes itself unquoted only inside another dataclass's text
+    return None if text is value else str.__str__(cast(str, text))
 
 
 def _dataclass_text(

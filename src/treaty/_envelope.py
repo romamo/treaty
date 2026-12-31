@@ -59,20 +59,6 @@ def printed(value: object) -> str:
         return UNPRINTABLE
 
 
-class Shown(str):
-    """The text ``json_safe`` writes for a dataclass, as it always wrote it, carrying
-    ``logged``: that text as a log layer writes it, its credential-named fields masked at
-    any depth (REQ-F-034, #745). The stdout envelope writes the text; a stderr line's
-    ``scrub(texts=True)`` writes ``logged``. Equal to its text, as a plain string"""
-
-    logged: str
-
-    def __new__(cls, text: str, logged: str) -> Shown:
-        shown = super().__new__(cls, text)
-        shown.logged = logged
-        return shown
-
-
 def class_reads(value: object) -> bool:
     """Reading ``value.__class__`` raises nothing. ``isinstance`` reads it when the type
     doesn't match, through the object's ``__getattribute__``; an object whose read raises
@@ -84,7 +70,7 @@ def class_reads(value: object) -> bool:
     return True
 
 
-def json_safe(value: object, *, keep_keys: bool = False) -> object:
+def json_safe(value: object, *, keep_keys: bool = False, logged: bool = False) -> object:
     """Error context is diagnostic and holds whatever a parser or handler put there:
     rejected input (NaN, an int too long for ``str()``, deep nesting) or objects such
     as a Decimal or Path. Everything becomes JSON; unknown objects become their text,
@@ -94,7 +80,9 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
     A container met again inside itself becomes ``[CYCLE]`` there (#583), and past
     ``MAX_NODES`` values the rest is ``...`` (#598). With ``keep_keys``, a mapping key
     json.dumps spells itself (``True``, ``None``, ``1.5``) stays as it is, so a terminal
-    still prints it as JSON spells it (#606)"""
+    still prints it as JSON spells it (#606). With ``logged``, for a stderr line, which
+    is a log layer: a dataclass whose fields hide something is written as the text
+    ``logged_text`` gives it, its credential-named fields masked (REQ-F-034, #745)"""
     # Imported here, not at the top: _redact imports this module, so a top-level import
     # would be circular. The cycle marker and the path step are #581's, not a second copy
     from ._redact import CYCLE, _entered, logged_text
@@ -128,11 +116,9 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
         if isinstance(value, Enum):
             return safe(value.value, depth + 1, path)
         if not isinstance(value, (Mapping, list, tuple, set, frozenset)):
-            written = printed(value)
-            # A dataclass whose fields hide something carries its text for a log layer,
-            # walked within this walk's depth and budget (#745)
-            logged = logged_text(value, path, budget)
-            return written if logged is None else Shown(written, logged)
+            # Walked within this walk's depth and budget (#745)
+            masked = logged_text(value, path, budget) if logged else None
+            return printed(value) if masked is None else masked
         inner = _entered(value, path)
         if inner is None:
             return CYCLE
@@ -425,6 +411,10 @@ class ErrorDetail:
     _external: frozenset[str] = field(default=frozenset(), repr=False, compare=False)
     """Context keys whose values came from outside the tool, ``treaty.External``: masked
     as external data is, and the context tagged (REQ-F-035); not part of the envelope"""
+    _logged: Mapping[str, object] | None = field(default=None, repr=False, compare=False)
+    """``context`` as the stderr lines write it, when it was made JSON before they saw it
+    and a dataclass in it hid something: made with ``json_safe(logged=True)``, its keys
+    and the rest of it as in ``context`` (REQ-F-034, #745). Not part of the envelope"""
 
     def __post_init__(self) -> None:
         # One place, so framework and author messages alike read as sentences (REQ-C-013)
