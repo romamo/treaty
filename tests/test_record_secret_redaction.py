@@ -3,11 +3,13 @@
 import io
 import json
 from collections import namedtuple
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import pytest
 
 from treaty import App, Batch, CliExit, Ctx, Exit, Item, NoArgs, ParseError
+from treaty._redact import redacted, replacer
 from treaty._values import InvalidValue
 
 SECRET = "tok-9f8e7d6c5b4a"
@@ -614,3 +616,162 @@ def test_the_data_of_a_caught_exit_from_a_records_post_init_is_redacted(fmt: str
         assert json.loads(out.getvalue())["data"] == {"caught": {"note": "[REDACTED]"}}
     else:
         assert "caught.note: [REDACTED]" in out.getvalue()
+
+
+@dataclass(frozen=True, slots=True)
+class Held:
+    """A dataclass in an Exit's data: one field named for a secret, one not"""
+
+    api_token: str
+    note: str
+
+
+@dataclass(frozen=True, slots=True)
+class Holding:
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        held = Held(api_token=self.api_token, note=f"seen {self.api_token}")
+        raise Exit.CONFLICT(
+            "the token is revoked",
+            code="TOKEN_REVOKED",
+            data={"held": held, "nested": [{"again": held}], "clean": Held("x", self.user)},
+        )
+
+
+def caught_app(record: type) -> App:
+    app = App("caught", version="1.0.0")
+
+    @app.command("count", description="Count logins", danger_level="safe",
+                 exit_codes=("CONFLICT",), stdin_records=record)  # fmt: skip
+    def count(args: NoArgs, ctx: Ctx) -> dict[str, object]:
+        try:
+            for _ in ctx.stdin_records:
+                pass
+        except CliExit as exc:
+            return {"caught": exc.data}
+        return {}
+
+    return app
+
+
+def run_caught(record: type, fmt: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    stdin = json.dumps({"user": "ann", "api_token": SECRET}) + "\n"
+    status = caught_app(record).run(
+        ["count", "--format", fmt],
+        stdin=io.StringIO(stdin),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    return status, out.getvalue(), err.getvalue()
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_dataclass_in_the_data_of_a_caught_exit_is_redacted(fmt: str) -> None:
+    # The success envelope is not redacted with the record's secrets as an error is, so
+    # a dataclass in a caught Exit's data, nested ones too, is redacted on the record path
+    status, out, err = run_caught(Holding, fmt)
+    assert status == 0
+    # Not even the prefix a secret-named field's high-entropy mask shows
+    assert SECRET[:8] not in out + err
+    if fmt == "json":
+        caught = json.loads(out)["data"]["caught"]
+        assert caught["held"]["note"] == "seen [REDACTED]"
+        assert caught["nested"] == [{"again": caught["held"]}]
+        assert caught["clean"]["note"] == "ann"
+    else:
+        assert "caught.held.note: seen [REDACTED]" in out
+        assert "caught.clean.note: ann" in out
+
+
+def raising(build: Callable[[str], object]) -> type:
+    """A record whose ``__post_init__`` raises an Exit with ``build(api_token)`` as data"""
+
+    @dataclass(frozen=True, slots=True)
+    class Raising:
+        user: str
+        api_token: str
+
+        def __post_init__(self) -> None:
+            raise Exit.CONFLICT("revoked", code="TOKEN_REVOKED", data=build(self.api_token))
+
+    return Raising
+
+
+@dataclass(slots=True)
+class Loop:
+    note: str
+    items: list[object]
+
+
+def looped(text: str) -> object:
+    loop = Loop(f"seen {text}", [])
+    loop.items.append(loop)
+    return {"loop": loop}
+
+
+@dataclass(frozen=True, slots=True)
+class Tagged:
+    note: str
+    tags: set[str]
+
+
+def tagged(text: str) -> object:
+    return {"tagged": Tagged(f"seen {text}", {text})}
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+@pytest.mark.parametrize("build", [looped, tagged])
+def test_a_caught_exits_dataclass_holding_a_secret_is_refused_as_a_clean_one(
+    build: Callable[[str], object], fmt: str
+) -> None:
+    # Redacted, a dataclass that holds itself is still a cycle (#631) and its set still a
+    # set (#641): the strict serializer refuses it as it does the clean one
+    status, out, err = run_caught(raising(build), fmt)
+    clean_status, clean_out, clean_err = run_caught(raising(lambda _: build("ann")), fmt)
+    assert SECRET not in out + err
+    assert status == clean_status != 0
+    if fmt == "json":
+        error = json.loads(out)["error"]
+        assert error["code"] == json.loads(clean_out)["error"]["code"]
+    else:
+        assert err.split(":")[:2] == clean_err.split(":")[:2]
+
+
+@dataclass(frozen=True, slots=True)
+class Haunted:
+    """A dataclass whose field read raises"""
+
+    note: str
+
+    def __getattribute__(self, name: str) -> object:
+        if name == "note":
+            raise RuntimeError("haunted")
+        return object.__getattribute__(self, name)
+
+
+def test_a_caught_exits_dataclass_whose_field_read_raises_is_written_redacted() -> None:
+    # Its fields can't be told, so it is written as [REDACTED], never read again
+    status, out, err = run_caught(raising(lambda text: {"haunted": Haunted(text)}), "json")
+    assert status == 0
+    assert SECRET not in out + err
+    assert json.loads(out)["data"] == {"caught": {"haunted": "[REDACTED]"}}
+
+
+@dataclass(frozen=True, slots=True)
+class Kept:
+    user: str
+    note: str
+
+
+def test_redacted_with_sets_keeps_a_dataclass_of_its_type() -> None:
+    # For a value not yet serialized: rebuilt with its fields redacted, never through its
+    # __init__; one with nothing to hide is left as it is
+    clean = Kept("ann", "fine")
+    shown = redacted([Kept("ann", f"seen {SECRET}"), clean], replacer({SECRET}), sets=True)
+    assert shown == [Kept("ann", "seen [REDACTED]"), clean]
+    assert isinstance(shown, list) and shown[1] is clean
