@@ -192,8 +192,9 @@ def _redacted(
         return _decimal(cast(Decimal, value), redact)
     if issubclass(kind, bytes):
         return _bytes(cast(bytes, value), redact)
-    if issubclass(kind, _binary_type()):
-        return _binary(cast("Binary", value), redact)
+    # Clean bytes go on to the dataclass walk, which redacts its content_type too
+    if issubclass(kind, _binary_type()) and _binary(cast("Binary", value), redact) is REDACTED:
+        return REDACTED
     if not isinstance(value, _CONTAINERS):
         dataclass = sets and _is_dataclass(value)
         if dataclass is None:
@@ -441,7 +442,8 @@ def _bytes(value: bytes, redact: Callable[[str], str]) -> object:
 
 def _binary(value: Binary, redact: Callable[[str], str]) -> object:
     """A ``treaty.Binary``, written as its bytes are, so ``[REDACTED]`` whole when they hold
-    a secret, never one holding text the serializer can't encode; else as it is. One whose
+    a secret, never one holding text the serializer can't encode; else as it is, for the
+    dataclass walk to redact its ``content_type``, written beside its bytes. One whose
     ``data`` can't be read is written as ``[REDACTED]``, and one whose ``data`` is no bytes
     is left for the serializer to answer, as it would a clean one"""
     try:
