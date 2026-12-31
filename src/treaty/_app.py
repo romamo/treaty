@@ -285,6 +285,7 @@ from ._redact import (
     LearnedSecrets,
     _entered,
     growing_replacer,
+    judged_keys,
     key_name,
     line_fragments,
     mask_credentials,
@@ -5810,7 +5811,9 @@ class _Run:
             # json_safe bounds the depth the redaction walks, as the envelope's own does;
             # keep_keys leaves a True or None key for the terminal to spell as JSON does
             safe = json_safe(context, keep_keys=True)
-            context = cast(dict[str, object], redacted(safe, redact))
+            # A key's secret name, read from its own text before json_safe wrote its str,
+            # stays with it for the stderr lines (#724)
+            context = cast(dict[str, object], judged_keys(context, redacted(safe, redact)))
         return self._envelope(
             entry.code.value,
             error=ErrorDetail(
@@ -7337,9 +7340,11 @@ class _Run:
                     f"{type(message).__qualname__}; messages are text"
                 )
                 return self._broken(command, "INVALID_EXIT", message, started, meta)
+            # Each key's secret name kept as a handler's ParseError's is (#724)
+            safe = redacted(json_safe(exc.context), redact)
             rejected = ParseError(
                 message,
-                context=cast(dict[str, object], redacted(json_safe(exc.context), redact)),
+                context=cast(dict[str, object], judged_keys(exc.context, safe)),
                 suggestion=_redact_text(exc.suggestion, redact),
             )
             return self.after_start(rejected, started=started, meta=meta)

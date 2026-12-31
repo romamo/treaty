@@ -416,11 +416,57 @@ def _described(value: int) -> str:
     return describe_number(value)
 
 
+class JudgedKey(str):
+    """A context key ``json_safe`` already wrote as text, which keeps the secret name the
+    key it was made from had by its other text (#724): a ``str`` subclass holding
+    ``password`` whose ``__str__`` returns ``x``, or raises. Written as its text, judged
+    by ``name``"""
+
+    name: str
+
+    def __new__(cls, text: str, name: str) -> JudgedKey:
+        new = super().__new__(cls, text)
+        new.name = name
+        return new
+
+
+def judged_keys(raw: object, safe: object) -> object:
+    """``safe``, ``raw`` as ``json_safe`` and the redaction made it, with each key a ``str``
+    subclass's text turned into a ``JudgedKey`` where ``key_name`` finds a secret name in
+    the key it was made from and not in its text, at any depth both are dicts or lists,
+    so the stderr lines still mask its value (#724). ``json_safe`` writes one entry per
+    entry, in order, so the two are walked side by side; ``safe`` is already cut where the
+    envelope cuts it, so the walk goes no deeper. Other keys and values stay as they are"""
+    if type(raw) is dict and type(safe) is dict and len(raw) == len(safe):
+        return {
+            _judged_key(rk, sk): judged_keys(rv, sv)
+            for (rk, rv), (sk, sv) in zip(raw.items(), safe.items(), strict=True)
+        }
+    if (type(raw) is list or type(raw) is tuple) and type(safe) is list:
+        items = cast(list[object] | tuple[object, ...], raw)
+        if len(items) == len(safe):
+            return [judged_keys(rv, sv) for rv, sv in zip(items, safe, strict=True)]
+    return safe
+
+
+def _judged_key(raw: object, written: object) -> object:
+    # type(), not isinstance: that reads __class__, user code that may raise (#651)
+    if type(raw) is str or not issubclass(type(raw), str) or not isinstance(written, str):
+        return written
+    name = key_name(raw)
+    if secret_name(name) and not secret_name(written):
+        return JudgedKey(written, name)
+    return written
+
+
 def key_name(key: object) -> str:
     """A mapping key as the text a secret name is read from: its ``str``, or, for a ``str``
     subclass whose own ``__str__`` returns other text, the text ``json.dumps`` writes for
     it when only that one names a secret (#694). So the key is a secret name when either
-    text is one, and no ``__str__`` of the author's unmasks it"""
+    text is one, and no ``__str__`` of the author's unmasks it. A ``JudgedKey`` by the
+    name it kept (#724)"""
+    if type(key) is JudgedKey:
+        return key.name
     if isinstance(key, int) and not isinstance(key, bool) and _unspellable(key):
         return _described(key)
     text = printed(key)

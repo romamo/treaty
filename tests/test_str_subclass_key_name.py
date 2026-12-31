@@ -213,6 +213,13 @@ def test_a_parse_error_context_in_the_envelope_keeps_its_keys_and_values() -> No
         assert envelope["error"]["context"] == {"x": WORD, "n": {"x": 1}}, raise_it
 
 
+def test_a_parse_error_context_key_inside_a_list_is_judged_by_both_texts() -> None:
+    context: dict[object, object] = {"n": [{Disguised("password"): WORD}, ({"k": 1},)]}
+    _, err = _raised("ParseError", context, "ndjson")
+    assert WORD not in err
+    assert json.loads(err)["error"]["context"] == {"n": [{"x": "[REDACTED]"}, [{"k": 1}]]}
+
+
 class Refusing:
     def __call__(self, cmd: str, payload: Mapping[str, object]) -> object:
         raise ParseError("bad", context={Disguised("password"): WORD, "n": {Disguised("token"): 1}})
