@@ -4231,11 +4231,13 @@ def _context_name(key: object) -> str:
 def _judged_context(error: ErrorDetail) -> dict[object, object]:
     """An error's context with each value scrubbed under its key's secret name, read
     before ``json_safe`` turns a nested key into its ``str`` and loses its own text (#708).
-    Its keys stay as they are, so the context is written with the same keys as before"""
+    Its keys stay as they are, so the context is written with the same keys as before. A
+    dataclass, which ``json_safe`` writes as its text, has its credential-named fields
+    masked in it (#745)"""
     return {
         raw: value
         if (error.code, _context_key(raw)) in NAME_CONTEXT
-        else scrub(_context_name(raw), value)
+        else scrub(_context_name(raw), value, texts=True)
         for raw, value in error.context.items()
     }
 
@@ -4244,13 +4246,14 @@ def _judged_warning(warning: WarningDetail) -> dict[str, object]:
     """A warning as its ``--format ndjson`` line on stderr writes it: its context masked
     by key name at any depth, as an error's context is on that log layer (REQ-F-034,
     #723). treaty's own warnings put no names under a credential-named key, so none is
-    exempt, as ``NAME_CONTEXT``'s fields are for errors. The envelope's ``warnings`` on
-    stdout keep their values: stdout is not redacted by name"""
+    exempt, as ``NAME_CONTEXT``'s fields are for errors. A dataclass, which ``ctx.warn``
+    wrote as its text, is written with its credential-named fields masked (#745). The
+    envelope's ``warnings`` on stdout keep their values: stdout is not redacted by name"""
     reported = warning.to_json()
     context = reported.get("context")
     if isinstance(context, dict):
         reported["context"] = {
-            key: scrub(_context_name(key), value) for key, value in context.items()
+            key: scrub(_context_name(key), value, texts=True) for key, value in context.items()
         }
     return reported
 
@@ -8232,7 +8235,7 @@ class _Run:
                     masked: object = (
                         value
                         if (error.code, key) in NAME_CONTEXT
-                        else scrub(_context_name(raw), value)
+                        else scrub(_context_name(raw), value, texts=True)
                     )
                     # printed: a str subclass key's __str__ is user code, and may raise
                     line = f"  {printed(key)}: {_context_text(masked)}"

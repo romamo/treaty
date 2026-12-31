@@ -22,6 +22,7 @@ from ._envelope import (
     CUT,
     UNPRINTABLE,
     NodeBudget,
+    Shown,
     printed,
     strip_7bit_escapes,
     strip_escapes,
@@ -168,6 +169,10 @@ def _redacted(
         # At the value's own depth, as the serializer converts the form
         new = _redacted(form, redact, path, cut, sets, budget, serial)
         return value if _kept(new, form) else new
+    if isinstance(value, Shown):
+        # Both texts redacted, so the stderr line still has the masked one (#745)
+        text, logged = redact(value), redact(value.logged)
+        return value if _kept(text, value) and _kept(logged, value.logged) else Shown(text, logged)
     if isinstance(value, str):
         return redact(value)
     if isinstance(value, PurePath):
@@ -465,7 +470,12 @@ def _unchanged(text: str) -> str:
 
 
 def scrub(
-    key: str, value: object, redact: Callable[[str], str] = _unchanged, *, cut: bool = True
+    key: str,
+    value: object,
+    redact: Callable[[str], str] = _unchanged,
+    *,
+    cut: bool = True,
+    texts: bool = False,
 ) -> object:
     """A JSON value on its way to a log or stderr: ``[REDACTED]`` under a secret name at
     any depth, and ``redact`` applied to every other string and number. The single entry point the
@@ -473,8 +483,10 @@ def scrub(
     where it comes back (#580). What lies deeper than ``json_safe``'s limit becomes ``...``
     (#584), and so does the rest past ``MAX_NODES`` values (#598), unless ``cut`` is off: a
     command's ``data`` is written whole, and walked down to ``MAX_OUTPUT_DEPTH``, below
-    which treaty writes nothing (#690)"""
-    return _scrub(key, value, redact, frozenset(), cut, _budget(cut))
+    which treaty writes nothing (#690). With ``texts``, for a value ``json_safe`` will write
+    as its text, as a stderr line writes an error's or a warning's context: a dataclass
+    whose fields hide something is its text with them masked (``dataclass_text``, #745)"""
+    return _scrub(key, value, redact, frozenset(), cut, _budget(cut), texts)
 
 
 def _scrub(
@@ -484,6 +496,7 @@ def _scrub(
     path: frozenset[int],
     cut: bool,
     budget: NodeBudget,
+    texts: bool = False,
 ) -> object:
     if cut and len(path) > _MAX_DEPTH:  # one id per container above, so its size is the depth
         return CUT
@@ -492,10 +505,17 @@ def _scrub(
     if budget.spent():
         return CUT
     if isinstance(value, str):
-        return redact(value)
+        # A dataclass json_safe already wrote as its text, the masked text it carries
+        return redact(value.logged if texts and isinstance(value, Shown) else value)
     if isinstance(value, PurePath):
         return _path(value, redact, sets=False)
     if not isinstance(value, _CONTAINERS):
+        if texts and not isinstance(value, (int, float)):
+            dataclass = _is_dataclass(value)
+            if dataclass is None:
+                return REDACTED
+            if dataclass:
+                return _dataclass_text(value, redact, path, cut, budget)
         return _number(value, redact)
     if not cut and len(path) >= _output_depth():
         return _unwritten(value)
@@ -506,14 +526,15 @@ def _scrub(
         # Built here, not by _scrub_fields: one frame per level, so a value as deep as
         # treaty writes is walked under the recursion limit
         entries = [
-            (k, _scrub(key_name(k), v, redact, inner, cut, budget)) for k, v in value.items()
+            (k, _scrub(key_name(k), v, redact, inner, cut, budget, texts)) for k, v in value.items()
         ]
         return _keyed(entries, redact)
     if isinstance(value, list):
-        return [_scrub("", v, redact, inner, cut, budget) for v in value]
+        return [_scrub("", v, redact, inner, cut, budget, texts) for v in value]
     if isinstance(value, (set, frozenset)):
         items = list(value)
-        return _set(value, items, [_scrub("", v, redact, inner, cut, budget) for v in items])
+        new = [_scrub("", v, redact, inner, cut, budget, texts) for v in items]
+        return _set(value, items, new)
     # its shape stays, as redacted's does (#562, #568); a namedtuple's items are read under
     # their field names, as a mapping's values are under their keys (#574)
     old = _items(value)
@@ -526,10 +547,103 @@ def _scrub(
         value,
         old,
         [
-            _scrub(names[i] if i < len(names) else "", v, redact, inner, cut, budget)
+            _scrub(names[i] if i < len(names) else "", v, redact, inner, cut, budget, texts)
             for i, v in enumerate(old)
         ],
     )
+
+
+class _Text(str):
+    """A dataclass's masked text inside a value ``repr`` writes, written by ``repr`` as
+    it is, unquoted, as the dataclass's own ``repr`` was"""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return str.__str__(self)
+
+
+def logged_text(value: object, path: frozenset[int], budget: NodeBudget) -> str | None:
+    """The text a log layer writes for ``value``, an object ``json_safe`` writes as its
+    text, when it differs from that text: a dataclass with its credential-named fields
+    masked at any depth (``_dataclass_text``), or ``[REDACTED]`` when whether it is one
+    can't be told. None for anything else, and for a dataclass with nothing to hide.
+    Walked from ``json_safe``'s ``path`` within its ``budget``"""
+    dataclass = _is_dataclass(value)
+    if dataclass is None:
+        return REDACTED
+    if not dataclass:
+        return None
+    text = _dataclass_text(value, _unchanged, path, True, budget)
+    return None if text is value else cast(str, text)
+
+
+def _dataclass_text(
+    value: object,
+    redact: Callable[[str], str],
+    path: frozenset[int],
+    cut: bool,
+    budget: NodeBudget,
+) -> object:
+    """A dataclass on a log layer that writes it as its text (#745): left as it is when
+    none of its fields, at any depth, is masked or redacted, so it prints as before; else,
+    when its text is the ``repr`` dataclasses generates, that ``repr`` with each field
+    written as it was scrubbed, ``password='[REDACTED]'``, so the line keeps its shape; a
+    dataclass whose ``__repr__`` or ``__str__`` is its own is ``[REDACTED]`` whole, since
+    its text can't be masked by field, as is one whose fields can't be read. Met again
+    inside itself, it is ``...``, as its generated ``repr`` writes it"""
+    within = _entered(value, path)
+    if within is None:
+        return _Text("...")
+    fields = _fields(value)
+    if fields is None:
+        return REDACTED
+    # Each in this walk, under its own name: a deeper dataclass is masked as part of it
+    new = {
+        name: _scrub(name, item, redact, within, cut, budget, texts=True)
+        for name, item in fields.items()
+    }
+    if all(_kept(new[name], item) for name, item in fields.items()):
+        return value
+    shown = _generated_repr(type(value))
+    if shown is None:
+        return REDACTED  # its own __repr__ or __str__ may write any field
+    qualname, names = shown
+    if not set(names) <= new.keys():
+        return REDACTED  # a field its repr writes is no field of the instance's own type
+    if all(_kept(new[name], fields[name]) for name in names):
+        return value  # only a field its repr leaves out was masked
+    try:
+        parts = [f"{name}={new[name]!r}" for name in names]
+    except Exception:  # noqa: BLE001 - a field value's __repr__ is user code
+        return UNPRINTABLE
+    return _Text(f"{qualname}({', '.join(parts)})")
+
+
+def _generated_repr(cls: type) -> tuple[str, list[str]] | None:
+    """The name and the fields ``str`` of an instance of a dataclass ``cls`` writes, when
+    its text is the ``repr`` dataclasses generates: ``__str__`` is ``object``'s, and the
+    ``__repr__`` it finds is the one ``@dataclass`` wrote, which ``reprlib.recursive_repr``
+    wraps around the code it compiles; None when either is the class's own, or its
+    metaclass's lookups raise"""
+    try:
+        if _owner(cls, "__str__") is not object:
+            return None
+        owner = _owner(cls, "__repr__")
+        code = getattr(getattr(vars(owner)["__repr__"], "__wrapped__", None), "__code__", None)
+        if code is None or code.co_filename != "<string>" or code.co_name != "__repr__":
+            return None
+        if not dataclasses.is_dataclass(owner):
+            return None
+        return cls.__qualname__, [f.name for f in dataclasses.fields(owner) if f.repr]
+    except Exception:  # noqa: BLE001 - a metaclass's attribute lookups are user code
+        return None
+
+
+def _owner(cls: type, name: str) -> type:
+    """The class of ``cls``'s method resolution order that defines ``name``; every class
+    has ``object`` last, which defines ``__str__`` and ``__repr__``"""
+    return next(owner for owner in cls.__mro__ if name in vars(owner))
 
 
 def _field_names(value: tuple[object, ...]) -> tuple[str, ...]:

@@ -59,6 +59,20 @@ def printed(value: object) -> str:
         return UNPRINTABLE
 
 
+class Shown(str):
+    """The text ``json_safe`` writes for a dataclass, as it always wrote it, carrying
+    ``logged``: that text as a log layer writes it, its credential-named fields masked at
+    any depth (REQ-F-034, #745). The stdout envelope writes the text; a stderr line's
+    ``scrub(texts=True)`` writes ``logged``. Equal to its text, as a plain string"""
+
+    logged: str
+
+    def __new__(cls, text: str, logged: str) -> Shown:
+        shown = super().__new__(cls, text)
+        shown.logged = logged
+        return shown
+
+
 def class_reads(value: object) -> bool:
     """Reading ``value.__class__`` raises nothing. ``isinstance`` reads it when the type
     doesn't match, through the object's ``__getattribute__``; an object whose read raises
@@ -83,7 +97,7 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
     still prints it as JSON spells it (#606)"""
     # Imported here, not at the top: _redact imports this module, so a top-level import
     # would be circular. The cycle marker and the path step are #581's, not a second copy
-    from ._redact import CYCLE, _entered
+    from ._redact import CYCLE, _entered, logged_text
 
     budget = NodeBudget()
 
@@ -114,7 +128,11 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
         if isinstance(value, Enum):
             return safe(value.value, depth + 1, path)
         if not isinstance(value, (Mapping, list, tuple, set, frozenset)):
-            return printed(value)
+            written = printed(value)
+            # A dataclass whose fields hide something carries its text for a log layer,
+            # walked within this walk's depth and budget (#745)
+            logged = logged_text(value, path, budget)
+            return written if logged is None else Shown(written, logged)
         inner = _entered(value, path)
         if inner is None:
             return CYCLE
