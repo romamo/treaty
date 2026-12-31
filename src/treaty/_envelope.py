@@ -5,9 +5,10 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import operator
 import re
 import sys
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
 from typing import IO
@@ -131,6 +132,91 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
         return [safe(v, depth + 1, inner) for v in value]
 
     return safe(value, 0, frozenset())
+
+
+def _kept_whole(value: object) -> bool:
+    return False
+
+
+def masked_by_name(value: object, kept: Callable[[object], bool] = _kept_whole) -> object:
+    """``value`` with each item under a secret name ``[REDACTED]``: a mapping's value whose
+    key names one by either of its texts (``key_name``, #694), and a namedtuple's field
+    whose name does (#600). For a log layer, read before the value is made JSON, where a
+    namedtuple becomes a plain list and a key its ``str``, and both names are gone. The
+    value itself when nothing is masked, so its JSON is as before. Walked as ``json_safe``
+    walks it: past its depth limit or node budget the rest is ``...``, and a container
+    met again inside itself is ``[CYCLE]``, as it writes them, so the conversion after
+    never walks into an unmasked copy. An object whose ``__class__`` read raises is left
+    for it to write as its placeholder. A value ``kept`` holds, such as a registered
+    scalar the conversion hands its own ``serialize=``, is left as it is: rebuilt with a
+    ``[REDACTED]`` item, that code may refuse it and crash the run"""
+    # Imported here, not at the top: _redact imports this module
+    from ._redact import (
+        CYCLE,
+        REDACTED,
+        _entered,
+        _field_names,
+        _items,
+        _set,
+        _tuple,
+        key_name,
+        secret_name,
+    )
+
+    budget = NodeBudget()
+    hidden = False
+
+    def masked() -> str:
+        nonlocal hidden
+        hidden = True
+        return REDACTED
+
+    def same(new: list[object], old: list[object]) -> bool:
+        # Told by identity, never an item's own __eq__, which is user code
+        return all(map(operator.is_, new, old, strict=True))
+
+    def secret_key(key: object) -> bool:
+        # A key whose __class__ read raises is written as [UNPRINTABLE], no secret name
+        return class_reads(key) and secret_name(key_name(key))
+
+    def walk(value: object, depth: int, path: frozenset[int]) -> object:
+        if depth > _MAX_DEPTH or budget.spent():
+            return CUT
+        # Any Mapping, as json_safe walks one, such as a mappingproxy
+        if not class_reads(value) or not isinstance(value, (Mapping, list, tuple, set, frozenset)):
+            return value
+        if kept(value):
+            return value
+        inner = _entered(value, path)
+        if inner is None:
+            return CYCLE
+        if isinstance(value, Mapping):
+            pairs = list(value.items())
+            # A list, not a generator: one frame per level, as the redaction walks take
+            shown = [masked() if secret_key(k) else walk(v, depth + 1, inner) for k, v in pairs]
+            if same(shown, [v for _, v in pairs]):
+                return value
+            return {k: new for (k, _), new in zip(pairs, shown, strict=True)}
+        if isinstance(value, (list, set, frozenset)):
+            old = list(value)
+            new = [walk(v, depth + 1, inner) for v in old]
+            if same(new, old):
+                return value
+            return new if isinstance(value, list) else _set(value, old, new)
+        names = _field_names(value)
+        # A namedtuple's items in storage order, as the scrub names them (#602)
+        items = list(tuple.__iter__(value)) if names else _items(value)
+        if items is None:  # a tuple subclass whose own __iter__ raises
+            return value
+        new = [
+            masked() if i < len(names) and secret_name(names[i]) else walk(v, depth + 1, inner)
+            for i, v in enumerate(items)
+        ]
+        return value if same(new, items) else _tuple(value, items, new)
+
+    shown = walk(value, 0, frozenset())
+    # Nothing masked: the value as it is, cut and cycles left to the conversion
+    return shown if hidden else value
 
 
 def unique(key: str, taken: Collection[object]) -> str:
@@ -407,6 +493,11 @@ class ErrorDetail:
     _external: frozenset[str] = field(default=frozenset(), repr=False, compare=False)
     """Context keys whose values came from outside the tool, ``treaty.External``: masked
     as external data is, and the context tagged (REQ-F-035); not part of the envelope"""
+    _log_context: Mapping[str, object] | None = field(default=None, repr=False, compare=False)
+    """``context`` as the stderr lines read it, its values masked by name before they were
+    made JSON (``masked_by_name``, #600); None when that is ``context`` itself. A key
+    ``_external`` names is read from ``context``, which ``_protect`` masks. Not part of the
+    envelope"""
 
     def __post_init__(self) -> None:
         # One place, so framework and author messages alike read as sentences (REQ-C-013)
@@ -476,6 +567,10 @@ class WarningDetail:
     code: str
     message: str
     context: Mapping[str, object] = field(default_factory=dict)
+    _log_context: Mapping[str, object] | None = field(default=None, repr=False, compare=False)
+    """``context`` as a log layer writes it, its values masked by name before they were
+    made JSON (``masked_by_name``, #600); None when that is ``context`` itself. Not part
+    of the envelope"""
 
     def to_json(self) -> dict[str, object]:
         out: dict[str, object] = {"code": self.code, "message": self.message}

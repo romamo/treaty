@@ -125,6 +125,7 @@ from ._envelope import (
     class_reads,
     clean,
     json_safe,
+    masked_by_name,
     open_escape,
     printed,
     serialize,
@@ -4235,9 +4236,37 @@ def _judged_context(error: ErrorDetail) -> dict[object, object]:
     return {
         raw: value
         if (error.code, _context_key(raw)) in NAME_CONTEXT
-        else scrub(_context_name(raw), value)
+        else scrub(_context_name(raw), _logged_value(error, raw, value))
         for raw, value in error.context.items()
     }
+
+
+def _audit_jsonable(key: str, value: object, scalars: ScalarRegistry, base: Path) -> object:
+    """An audited argument's ``audit_jsonable``, masked by name first, while a namedtuple
+    still has its field names: made JSON, it is a plain list and they are gone (#600)"""
+    return audit_jsonable(key, masked_by_name(value, _converted_own(scalars)), scalars, base=base)
+
+
+def _converted_own(scalars: ScalarRegistry) -> Callable[[object], bool]:
+    """Whether a value is written by its own code, a registered scalar's ``serialize=`` or
+    an output adapter: ``masked_by_name`` leaves it whole, never handing that code a value
+    rebuilt with a ``[REDACTED]`` item it may refuse"""
+
+    def own(value: object) -> bool:
+        return scalars.for_value(value) is not None or scalars.adapters.for_value(value) is not None
+
+    return own
+
+
+def _logged_value(error: ErrorDetail, key: object, value: object) -> object:
+    """``value``, an error's context value under ``key``, as the stderr lines read it: from
+    the context masked by name before it was made JSON, so a namedtuple's field named
+    like a secret is masked as a mapping key is (#600). A ``treaty.External`` value is
+    read as ``context`` holds it, which ``_protect`` masked"""
+    logged = cast(Mapping[object, object] | None, error._log_context)
+    if logged is None or key in error._external:
+        return value
+    return logged.get(key, value)
 
 
 def _judged_warning(warning: WarningDetail) -> dict[str, object]:
@@ -4245,8 +4274,11 @@ def _judged_warning(warning: WarningDetail) -> dict[str, object]:
     by key name at any depth, as an error's context is on that log layer (REQ-F-034,
     #723). treaty's own warnings put no names under a credential-named key, so none is
     exempt, as ``NAME_CONTEXT``'s fields are for errors. The envelope's ``warnings`` on
-    stdout keep their values: stdout is not redacted by name"""
+    stdout keep their values: stdout is not redacted by name. A namedtuple's field is
+    masked by its name, read before the context was made JSON (#600)"""
     reported = warning.to_json()
+    if warning._log_context is not None:
+        reported["context"] = dict(warning._log_context)
     context = reported.get("context")
     if isinstance(context, dict):
         reported["context"] = {
@@ -4960,7 +4992,7 @@ class _Run:
                 # Budgeted as scrub is, so an argument of shared containers is not
                 # expanded without end before scrub can cut it (#613)
                 convert = functools.partial(
-                    audit_jsonable, f.name, getattr(args, f.name), self.app.scalars, base=self.cwd
+                    _audit_jsonable, f.name, getattr(args, f.name), self.app.scalars, self.cwd
                 )
                 try:
                     # A registered scalar's serialize= is user code (#668)
@@ -5430,7 +5462,13 @@ class _Run:
             raise ValueError(f"warning code {code!r} is not UPPER_SNAKE_CASE")
         safe = json_safe(dict(context))
         assert isinstance(safe, dict)
-        self.warnings.append(WarningDetail(code, message, context=safe))
+        # The ndjson line on stderr masks by name what the envelope keeps, a namedtuple's
+        # field among it, read before json_safe makes it a list (#600)
+        masked = {k: masked_by_name(v) for k, v in context.items()}
+        logged = None
+        if any(masked[k] is not v for k, v in context.items()):
+            logged = cast(dict[str, object], json_safe(masked))
+        self.warnings.append(WarningDetail(code, message, context=safe, _log_context=logged))
 
     def _teardown_failed(self, command: Command, args: object) -> Callable[[str, Exception], None]:
         """A failed ``release`` or ``cleanup=``: the traceback on stderr and a
@@ -5484,8 +5522,11 @@ class _Run:
     ) -> None:
         """A JSON object in JSON and NDJSON mode, ``message key=value`` otherwise, with the
         trace"""
-        # json_safe cut each field from its own root, as on main: not cut a level sooner (#584)
-        safe = scrub_fields({k: json_safe(v) for k, v in fields.items()}, redact, cut=False)
+        # json_safe cut each field from its own root, as on main: not cut a level sooner (#584);
+        # masked by name first, while a namedtuple still has its field names (#600)
+        safe = scrub_fields(
+            {k: json_safe(masked_by_name(v)) for k, v in fields.items()}, redact, cut=False
+        )
         if mode in MACHINE:
             record = {"level": level.value, "message": redact(message), "fields": safe}
             if self.trace_id is not None:
@@ -5664,7 +5705,11 @@ class _Run:
         for warning in source[len(shown) :]:
             context = redacted(dict(warning.context), redact)
             assert isinstance(context, dict)
-            shown.append(WarningDetail(warning.code, redact(warning.message), context=context))
+            logged = warning._log_context
+            if logged is not None:
+                logged = cast(dict[str, object], redacted(dict(logged), redact))
+            message = redact(warning.message)
+            shown.append(WarningDetail(warning.code, message, context, _log_context=logged))
         return tuple(shown)
 
     def arg_error(self, exc: ParseError, *, code: str | None = None, **kw: Any) -> Envelope:
@@ -7454,6 +7499,17 @@ class _Run:
                 plain, self.app.scalars, base=self.cwd, context=True, budget=NodeBudget()
             )
             context = redacted(jsonable, redact)
+            # The stderr lines mask by name what stdout keeps, a namedtuple's field among
+            # it, read before to_jsonable makes it a list (#600); an External value is read
+            # as _protect masks it
+            own = _converted_own(self.app.scalars)
+            masked = {k: v if k in outside else masked_by_name(v, own) for k, v in plain.items()}
+            logged = None
+            if any(masked[k] is not v for k, v in plain.items()):
+                named = to_jsonable(
+                    masked, self.app.scalars, base=self.cwd, context=True, budget=NodeBudget()
+                )
+                logged = cast(dict[str, object], redacted(named, redact))
         except SchemaError as err:
             message = f"Command {command.path} raised {exc.name} with {err}"
             return self._broken(command, "INVALID_EXIT", message, started, meta)
@@ -7513,6 +7569,7 @@ class _Run:
                 phase="execution",
                 _programs=command.programs,
                 _external=outside,
+                _log_context=logged,
             ),
             started=started,
             meta=meta,
@@ -8232,7 +8289,7 @@ class _Run:
                     masked: object = (
                         value
                         if (error.code, key) in NAME_CONTEXT
-                        else scrub(_context_name(raw), value)
+                        else scrub(_context_name(raw), _logged_value(error, raw, value))
                     )
                     # printed: a str subclass key's __str__ is user code, and may raise
                     line = f"  {printed(key)}: {_context_text(masked)}"

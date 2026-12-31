@@ -424,7 +424,9 @@ def inventory() -> dict[str, object]:
             "error": [
                 f.name for f in dataclasses.fields(ErrorDetail) if not f.name.startswith("_")
             ],
-            "warning": [f.name for f in dataclasses.fields(WarningDetail)],
+            "warning": [
+                f.name for f in dataclasses.fields(WarningDetail) if not f.name.startswith("_")
+            ],
             "fields": [f.name for f in dataclasses.fields(Envelope) if not f.name.startswith("_")],
         },
         "manifest": {
