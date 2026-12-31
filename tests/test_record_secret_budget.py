@@ -5,11 +5,15 @@ items with no node budget, reaching ``x0`` 2**32 times, and the run hung. A valu
 the budget and free of cycles keeps its whole ``str`` and ``repr`` as spellings; any other
 is spelled by its leaves, as a secret argument or setting is (#665)."""
 
+import io
 import json
 import subprocess
 import sys
+from dataclasses import dataclass
 
 import pytest
+
+from treaty import App, Ctx, NoArgs
 
 TEXT = "sk_live_abcdef"
 LEAF = TEXT.upper()
@@ -109,3 +113,50 @@ def test_a_small_record_secret_is_redacted_whole_as_before(command: str) -> None
 
 def test_a_cyclic_record_secret_is_redacted_by_its_leaves() -> None:
     assert _said(-1, LEAF, "one") == "saw [REDACTED]"
+
+
+class Token:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def __repr__(self) -> str:
+        return f"Token({self.text!r})"
+
+
+def _broken(value: Token) -> str:
+    raise RuntimeError("serialize broke")
+
+
+@dataclass(frozen=True, slots=True)
+class Login:
+    user: str
+    api_token: Token
+
+
+def test_a_record_secret_whose_serialize_raises_is_still_spelled_whole() -> None:
+    # Spelling the secret runs no scalar's serialize= the handler never asked for: one that
+    # raises leaves the record read and its secret redacted by its whole repr, as before
+    app = App("probe", version="1.0.0")
+    app.scalar(Token, parse=Token, serialize=_broken)
+
+    @app.command("one", description="One", danger_level="safe", exit_codes=(),
+                 stdin_records=Login)  # fmt: skip
+    def one(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        n = 0
+        for record in ctx.stdin_records:
+            ctx.warn("SEEN", f"saw {record.api_token!r}")
+            n += 1
+        return {"count": n}
+
+    out, err = io.StringIO(), io.StringIO()
+    code = app.run(
+        ["one", "--format", "json"],
+        stdin=io.StringIO(json.dumps({"user": "ann", "api_token": TEXT}) + "\n"),
+        stdout=out,
+        stderr=err,
+        env={"PROBE_AUDIT_LOG": "0"},
+        isatty=False,
+    )
+    assert code == 0, (out.getvalue(), err.getvalue())
+    assert TEXT not in out.getvalue() and TEXT not in err.getvalue()
+    assert json.loads(out.getvalue())["warnings"][0]["message"] == "saw [REDACTED]"
