@@ -9,6 +9,7 @@ import json
 import pickle
 from collections import OrderedDict, defaultdict
 from collections.abc import Mapping
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
@@ -259,6 +260,39 @@ def test_a_parse_error_envelope_with_a_judged_key_copies_and_pickles() -> None:
     for copied in (copy.deepcopy(envelope), pickle.loads(pickle.dumps(envelope))):  # noqa: S301
         assert copied.error is not None
         assert copied.error.context == envelope.error.context
+
+
+@dataclass(frozen=True, slots=True)
+class RefusedArgs:
+    def __post_init__(self) -> None:
+        raise ParseError("bad", context={Disguised("password"): WORD, "n": {Disguised("k"): 1}})
+
+
+def test_an_args_parse_error_context_key_is_judged_by_both_texts_on_stderr() -> None:
+    # An args __post_init__ is user code too: its ParseError's context is made JSON as a
+    # handler's is, and its keys are judged before (#724)
+    app = App("probe", version="1.0.0")
+
+    @app.command("get", description="Get", danger_level="safe", exit_codes=())
+    def get(args: RefusedArgs, ctx: Ctx) -> dict[str, bool]:
+        return {}
+
+    lines: dict[str, str] = {}
+    for fmt in ("plain", "ndjson"):
+        err = io.StringIO()
+        app.run(
+            ["get", "--format", fmt],
+            stdin=io.StringIO(),
+            stdout=io.StringIO(),
+            stderr=err,
+            env={},
+            isatty=False,
+        )
+        lines[fmt] = err.getvalue()
+    assert "  x: [REDACTED]\n" in lines["plain"]
+    assert '  n: {"x": 1}\n' in lines["plain"]
+    reported: Any = json.loads(lines["ndjson"])
+    assert reported["error"]["context"] == {"x": "[REDACTED]", "n": {"x": 1}}
 
 
 class Refusing:

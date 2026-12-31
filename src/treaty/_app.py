@@ -5696,8 +5696,10 @@ class _Run:
             redact = self._redactor(command, types.SimpleNamespace(**exc.values))
             message = redact(message)
             suggestion = None if suggestion is None else redact(suggestion)
-            # json_safe bounds the depth the redaction walks, as the envelope's own does
-            context = cast(dict[str, object], redacted(json_safe(context), redact))
+            # json_safe bounds the depth the redaction walks, as the envelope's own does;
+            # each key keeps its secret name, as a handler's ParseError's does (#724)
+            safe = redacted(json_safe(context), redact)
+            context = cast(dict[str, object], judged_keys(context, safe))
             items = cast(list[dict[str, object]], redacted(json_safe(items), redact))
         corrected = context.get("corrected_input")
         return self._envelope(
