@@ -104,6 +104,32 @@ def test_a_whole_result_whose_class_cant_be_read_is_refused(make: type, is_async
     assert "Traceback" not in err
 
 
+def run_passthrough(value: object) -> tuple[int, Any, str]:
+    app = App("probe", version="1.0.0")
+
+    @app.command("get", description="Get", danger_level="safe", exit_codes=(), passthrough=True)
+    def get(args: NoArgs, ctx: Ctx) -> int:
+        return value  # type: ignore[return-value]
+
+    out, err = io.StringIO(), io.StringIO()
+    code = app.run(["get"], stdin=io.StringIO(), stdout=out, stderr=err, env={}, isatty=False)
+    return code, json.loads(err.getvalue().splitlines()[-1]), err.getvalue()
+
+
+@pytest.mark.parametrize("make", [Unreadable, NoClass])
+def test_a_passthrough_exit_code_whose_class_cant_be_read_is_refused(make: type) -> None:
+    """Past the awaitable check, a passthrough handler's result met the exit code checks,
+    which read its class too, and the error escaped App.run (#756)"""
+    str_code, str_envelope, _ = run_passthrough("x")
+    code, envelope, err = run_passthrough(make())
+    error = envelope["error"]
+    assert error["code"] == str_envelope["error"]["code"] == "INVALID_EXIT"
+    assert code == str_code == envelope["meta"]["exit_code"]
+    assert "boom" not in err
+    assert "no class" not in err
+    assert "Traceback" not in err
+
+
 @pytest.mark.parametrize("make", [Unreadable, NoClass])
 def test_a_data_key_whose_class_cant_be_read_is_refused(make: type) -> None:
     code, envelope, err = run({"v": {make(): 1}})

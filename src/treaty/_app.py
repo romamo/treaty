@@ -5913,8 +5913,15 @@ class _Run:
         code, the process's too, whatever the exit code table says it means (#35)"""
         if code is None:
             code = 0
-        if isinstance(code, bool) or not isinstance(code, int) or not 0 <= code <= 255:
-            shown = code if isinstance(code, int) else f"a {type(code).__qualname__}"
+        # isinstance reads __class__, user code: an unreadable one is no exit code (#756)
+        readable = class_reads(code)
+        if (
+            not readable
+            or isinstance(code, bool)
+            or not isinstance(code, int)
+            or not 0 <= code <= 255
+        ):
+            shown = code if readable and isinstance(code, int) else f"a {type(code).__qualname__}"
             return self._broken(
                 command,
                 "INVALID_EXIT",
