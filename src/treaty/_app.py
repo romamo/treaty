@@ -15,6 +15,7 @@ import io
 import json
 import logging
 import math
+import operator
 import os
 import re
 import shlex
@@ -4243,8 +4244,10 @@ def _judged_context(error: ErrorDetail) -> dict[object, object]:
 
 def _audit_jsonable(key: str, value: object, scalars: ScalarRegistry, base: Path) -> object:
     """An audited argument's ``audit_jsonable``, masked by name first, while a namedtuple
-    still has its field names: made JSON, it is a plain list and they are gone (#600)"""
-    return audit_jsonable(key, masked_by_name(value, _converted_own(scalars)), scalars, base=base)
+    still has its field names: made JSON, it is a plain list and they are gone (#600). A
+    dataclass is walked as the object ``audit_jsonable`` writes it as (#764)"""
+    masked = masked_by_name(value, _converted_own(scalars), walk_dataclasses=True)
+    return audit_jsonable(key, masked, scalars, base=base)
 
 
 def _converted_own(scalars: ScalarRegistry) -> Callable[[object], bool]:
@@ -4256,6 +4259,21 @@ def _converted_own(scalars: ScalarRegistry) -> Callable[[object], bool]:
         return scalars.for_value(value) is not None or scalars.adapters.for_value(value) is not None
 
     return own
+
+
+def _named_context(
+    context: Mapping[str, object], redact: Callable[[str], str], *, keep_keys: bool = False
+) -> dict[str, object] | None:
+    """``context`` as the stderr lines read it, for a path that makes it JSON before they
+    mask it by name: masked by name first, while a namedtuple still has its field names,
+    then made JSON and redacted as the envelope's copy is, so its keys are spelled the
+    same (#764). None when nothing is masked: the lines read the envelope's context"""
+    pairs = list(context.items())
+    shown = [masked_by_name(v) for _, v in pairs]
+    if all(map(operator.is_, shown, [v for _, v in pairs], strict=True)):
+        return None
+    masked = {k: new for (k, _), new in zip(pairs, shown, strict=True)}
+    return cast(dict[str, object], redacted(json_safe(masked, keep_keys=keep_keys), redact))
 
 
 def _logged_value(error: ErrorDetail, key: object, value: object) -> object:
@@ -5740,9 +5758,13 @@ class _Run:
             redact = self._redactor(command, types.SimpleNamespace(**exc.values))
             message = redact(message)
             suggestion = None if suggestion is None else redact(suggestion)
-            # json_safe bounds the depth the redaction walks, as the envelope's own does
+            # json_safe bounds the depth the redaction walks, as the envelope's own does;
+            # the stderr lines read the context masked by name before it (#764)
+            logged = _named_context(context, redact)
             context = cast(dict[str, object], redacted(json_safe(context), redact))
             items = cast(list[dict[str, object]], redacted(json_safe(items), redact))
+        else:
+            logged = None
         corrected = context.get("corrected_input")
         return self._envelope(
             entry.code.value,
@@ -5756,6 +5778,7 @@ class _Run:
                 fix_required="correct the arguments and reissue",
                 errors=items,
                 corrected_input=corrected if isinstance(corrected, str) else None,
+                _log_context=logged,
             ),
             **kw,
         )
@@ -5820,14 +5843,20 @@ class _Run:
         return self._crashed(command, values, exc.cause, started or self.started, meta or {})
 
     def after_start(
-        self, exc: ParseError, *, redact: Callable[[str], str] | None = None, **kw: Any
+        self,
+        exc: ParseError,
+        *,
+        redact: Callable[[str], str] | None = None,
+        logged: Mapping[str, object] | None = None,
+        **kw: Any,
     ) -> Envelope:
         """A ``ParseError`` from a handler or a resource's ``acquire``: user code already
         ran, so exit 2 would promise an agent a side-effect-free failure it cannot have
         (REQ-F-002). Phase 1 checks belong in the args ``__post_init__``. ``redact`` is the
         run's redactor for a ``ParseError`` raised there, whose message, context, and
         suggestion may hold a secret value, as a handler's ``Exit.ARG_ERROR`` is redacted
-        (#606, #609)"""
+        (#606, #609). ``logged`` is the context as the stderr lines read it when the
+        caller already made it JSON, a handler's ``Exit.ARG_ERROR`` (#764)"""
         misplaced = self._misplaced_external("a ParseError", exc.context, kw)
         if misplaced is not None:
             return misplaced
@@ -5853,7 +5882,9 @@ class _Run:
             message = redact(message)
             suggestion = _redact_text(suggestion, redact)
             # json_safe bounds the depth the redaction walks, as the envelope's own does;
-            # keep_keys leaves a True or None key for the terminal to spell as JSON does
+            # keep_keys leaves a True or None key for the terminal to spell as JSON does;
+            # the stderr lines read the context masked by name before it (#764)
+            logged = _named_context(context, redact, keep_keys=True)
             safe = json_safe(context, keep_keys=True)
             context = cast(dict[str, object], redacted(safe, redact))
         return self._envelope(
@@ -5867,6 +5898,7 @@ class _Run:
                 phase="execution",
                 fix_required="correct the arguments; the command author should move this "
                 "check into the args dataclass's __post_init__ so it runs before any side effect",
+                _log_context=logged,
             ),
             **kw,
         )
@@ -7228,6 +7260,8 @@ class _Run:
                 fix_required=suggestion,
                 phase="execution",
                 alternatives=exc.alternatives or None,
+                # The stderr lines read the context masked by name before json_safe (#764)
+                _log_context=_named_context(exc.context, redact, keep_keys=True),
             ),
             started=started,
             meta=meta,
@@ -7387,7 +7421,9 @@ class _Run:
                 context=cast(dict[str, object], redacted(json_safe(exc.context), redact)),
                 suggestion=_redact_text(exc.suggestion, redact),
             )
-            return self.after_start(rejected, started=started, meta=meta)
+            # The stderr lines read the context masked by name before json_safe (#764)
+            logged = _named_context(exc.context, redact)
+            return self.after_start(rejected, logged=logged, started=started, meta=meta)
         # The codes the manifest lists for this command without a declaration; any other
         # framework code (NOT_FOUND, RATE_LIMITED, ...) must be declared like a custom one
         allowed = {ExitCodeName(c.name) for c in implicit_exit_codes(command)}
@@ -7501,9 +7537,12 @@ class _Run:
             context = redacted(jsonable, redact)
             # The stderr lines mask by name what stdout keeps, a namedtuple's field among
             # it, read before to_jsonable makes it a list (#600); an External value is read
-            # as _protect masks it
+            # as _protect masks it. A dataclass is walked as the object to_jsonable writes (#764)
             own = _converted_own(self.app.scalars)
-            masked = {k: v if k in outside else masked_by_name(v, own) for k, v in plain.items()}
+            masked = {
+                k: v if k in outside else masked_by_name(v, own, walk_dataclasses=True)
+                for k, v in plain.items()
+            }
             logged = None
             if any(masked[k] is not v for k, v in plain.items()):
                 named = to_jsonable(

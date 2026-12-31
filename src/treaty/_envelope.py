@@ -138,7 +138,29 @@ def _kept_whole(value: object) -> bool:
     return False
 
 
-def masked_by_name(value: object, kept: Callable[[object], bool] = _kept_whole) -> object:
+def _dataclass_fields(
+    value: object, secret: Callable[[str], bool]
+) -> list[tuple[str, object]] | None:
+    """A dataclass instance's fields as ``to_jsonable`` writes them, each name with its
+    value, one ``secret`` names left unread as None; None for any other value, or for a
+    dataclass whose fields can't be read"""
+    try:
+        if isinstance(value, type) or not dataclasses.is_dataclass(value):
+            return None
+        return [
+            (f.name, None if secret(f.name) else getattr(value, f.name))
+            for f in dataclasses.fields(value)
+        ]
+    except Exception:  # noqa: BLE001 - a field's read and the class's attribute lookup are user code
+        return None
+
+
+def masked_by_name(
+    value: object,
+    kept: Callable[[object], bool] = _kept_whole,
+    *,
+    walk_dataclasses: bool = False,
+) -> object:
     """``value`` with each item under a secret name ``[REDACTED]``: a mapping's value whose
     key names one by either of its texts (``key_name``, #694), and a namedtuple's field
     whose name does (#600). For a log layer, read before the value is made JSON, where a
@@ -149,7 +171,11 @@ def masked_by_name(value: object, kept: Callable[[object], bool] = _kept_whole) 
     never walks into an unmasked copy. An object whose ``__class__`` read raises is left
     for it to write as its placeholder. A value ``kept`` holds, such as a registered
     scalar the conversion hands its own ``serialize=``, is left as it is: rebuilt with a
-    ``[REDACTED]`` item, that code may refuse it and crash the run"""
+    ``[REDACTED]`` item, that code may refuse it and crash the run. With
+    ``walk_dataclasses``, for a conversion that writes a dataclass as an object of its
+    fields (``to_jsonable``), a dataclass is walked as a mapping of its fields and, when
+    one is masked, rebuilt as that mapping (#764); one whose fields can't be read is left
+    as it is, for the conversion to write or refuse"""
     # Imported here, not at the top: _redact imports this module
     from ._redact import (
         CYCLE,
@@ -182,9 +208,11 @@ def masked_by_name(value: object, kept: Callable[[object], bool] = _kept_whole) 
     def walk(value: object, depth: int, path: frozenset[int]) -> object:
         if depth > _MAX_DEPTH or budget.spent():
             return CUT
-        # Any Mapping, as json_safe walks one, such as a mappingproxy
-        if not class_reads(value) or not isinstance(value, (Mapping, list, tuple, set, frozenset)):
+        if not class_reads(value):
             return value
+        # Any Mapping, as json_safe walks one, such as a mappingproxy
+        if not isinstance(value, (Mapping, list, tuple, set, frozenset)):
+            return walk_fields(value, depth, path) if walk_dataclasses else value
         if kept(value):
             return value
         inner = _entered(value, path)
@@ -213,6 +241,21 @@ def masked_by_name(value: object, kept: Callable[[object], bool] = _kept_whole) 
             for i, v in enumerate(items)
         ]
         return value if same(new, items) else _tuple(value, items, new)
+
+    def walk_fields(value: object, depth: int, path: frozenset[int]) -> object:
+        # A dataclass as a mapping of its fields, the object to_jsonable writes it as (#764)
+        if kept(value):
+            return value
+        fields = _dataclass_fields(value, secret_name)
+        if fields is None:
+            return value
+        inner = _entered(value, path)
+        if inner is None:
+            return CYCLE
+        shown = [masked() if secret_name(n) else walk(v, depth + 1, inner) for n, v in fields]
+        if same(shown, [v for _, v in fields]):
+            return value
+        return {n: new for (n, _), new in zip(fields, shown, strict=True)}
 
     shown = walk(value, 0, frozenset())
     # Nothing masked: the value as it is, cut and cycles left to the conversion
