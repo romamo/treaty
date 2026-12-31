@@ -426,6 +426,10 @@ def key_name(key: object) -> str:
     subclass whose own ``__str__`` returns other text, the text ``json.dumps`` writes for
     it when only that one names a secret (#694). So the key is a secret name when either
     text is one, and no ``__str__`` of the author's unmasks it"""
+    # isinstance reads __class__, user code (#651): one whose read raises is judged by its
+    # text alone (#743)
+    if not class_reads(key):
+        return printed(key)
     if isinstance(key, int) and not isinstance(key, bool) and _unspellable(key):
         return _described(key)
     text = printed(key)
@@ -448,8 +452,12 @@ def _keyed(
     ``[UNPRINTABLE]`` when its ``__str__`` raises (#585)"""
     shown: dict[object, object] = {}
     for key, value in items:
-        if isinstance(key, str):
-            new: object = redact(key)
+        if not class_reads(key):
+            # isinstance reads __class__, user code (#651): left as it is, for the run's
+            # serialization to answer, as a value is (#743)
+            new: object = key
+        elif isinstance(key, str):
+            new = redact(key)
         elif isinstance(key, (int, float)):
             new = _number(key, redact)
         else:
@@ -496,6 +504,9 @@ def _scrub(
         return REDACTED
     if budget.spent():
         return CUT
+    # As in _redacted: one whose __class__ read raises is left as it is (#743)
+    if not class_reads(value):
+        return value
     if isinstance(value, str):
         return redact(value)
     if isinstance(value, PurePath):

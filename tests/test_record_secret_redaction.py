@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from treaty import App, Batch, CliExit, Ctx, Exit, Item, NoArgs, ParseError
-from treaty._redact import redacted, replacer, scrub
+from treaty._redact import redacted, replacer, scrub, scrub_fields
 from treaty._schema import MAX_OUTPUT_DEPTH
 from treaty._values import InvalidValue
 
@@ -1183,3 +1183,70 @@ def test_redacted_leaves_a_value_whose_class_read_raises_as_it_is(
     assert isinstance(shown, dict)
     assert shown["sly"] is sly
     assert shown["note"] == "seen [REDACTED]"
+
+
+def run_keyed(**raised: Callable[[str], dict[object, object]]) -> tuple[int, str, str]:
+    """A record raising an Exit whose ``data`` or ``context`` holds a ``Sly``, caught by a
+    handler that returns the data's ``note`` entry, if any"""
+    app = App("keyed", version="1.0.0")
+
+    @dataclass(frozen=True, slots=True)
+    class Keyed:
+        user: str
+        api_token: str
+
+        def __post_init__(self) -> None:
+            built = {name: make(self.api_token) for name, make in raised.items()}
+            raise Exit.CONFLICT("revoked", code="TOKEN_REVOKED", **built)  # type: ignore[arg-type]
+
+    @app.command("count", description="Count logins", danger_level="safe",
+                 exit_codes=("CONFLICT",), stdin_records=Keyed)  # fmt: skip
+    def count(args: NoArgs, ctx: Ctx) -> dict[str, object]:
+        try:
+            for _ in ctx.stdin_records:
+                pass
+        except CliExit as exc:
+            return {"note": exc.data["note"] if isinstance(exc.data, dict) else None}
+        return {}
+
+    out, err = io.StringIO(), io.StringIO()
+    status = app.run(
+        ["count", "--format", "json"],
+        stdin=io.StringIO(json.dumps({"user": "ann", "api_token": SECRET}) + "\n"),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    return status, out.getvalue(), err.getvalue()
+
+
+def test_a_caught_exits_data_keyed_by_a_value_whose_class_read_raises_is_redacted() -> None:
+    # The key is left as it is, as a value is, and the handler gets the Exit
+    status, out, err = run_keyed(data=lambda text: {Sly(): "x", "note": f"seen {text}"})
+    assert status == 0, err
+    assert SECRET not in out + err
+    assert json.loads(out)["data"] == {"note": "seen [REDACTED]"}
+    sly = Sly()
+    shown = redacted({sly: "x"}, replacer({SECRET}), cut=False, sets=True)
+    assert isinstance(shown, dict)
+    assert list(shown) == [sly]
+
+
+@pytest.mark.parametrize(
+    "context",
+    [lambda text: {"sly": Sly(), "note": text}, lambda text: {Sly(): "x", "note": text}],
+    ids=["value", "key"],
+)
+def test_a_caught_exits_context_holding_a_value_whose_class_read_raises_is_scrubbed(
+    context: Callable[[str], dict[object, object]],
+) -> None:
+    # The record's context is scrubbed with the value left as it is, so the handler gets
+    # the Exit, as it does from a record with no secret field
+    status, out, err = run_keyed(context=context)
+    assert status == 0, err
+    assert SECRET not in out + err
+    assert json.loads(out)["data"] == {"note": None}
+    sly = Sly()
+    assert scrub_fields({"sly": sly})["sly"] is sly
+    assert list(scrub_fields({sly: "x"})) == [sly]
