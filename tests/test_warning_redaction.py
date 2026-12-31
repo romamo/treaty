@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from treaty import App, Ctx, Envelope, Flag
+from treaty import App, Ctx, Envelope, Flag, NoArgs
 from treaty._mcp import call_tool, tool_entries
 
 SECRET = "Zq7-supersecret-value-91"
@@ -142,6 +142,48 @@ def test_short_secret_follows_the_minimum_and_keys_stay() -> None:
     envelope = app.call("go", {"token_from_env": "T"}, env={"T": "abc"})
     assert envelope.warnings[0].message == "pin abc"
     assert envelope.warnings[0].context == {"api_key": "public-id", "pin": "abc"}
+
+
+def named_app() -> App:
+    app = App("probe", version="1.0.0")
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: NoArgs, ctx: Ctx) -> Out:
+        ctx.warn("NAMED", "w", password="hunter6", plain="ok", n={"api_key": "hunter6", "k": 1})
+        return Out(1)
+
+    @app.command("tail", description="Tail", danger_level="safe", exit_codes=(), streaming=True)
+    def tail(args: NoArgs, ctx: Ctx) -> Iterator[Out]:
+        ctx.warn("NAMED", "w", password="hunter6", plain="ok", n={"api_key": "hunter6", "k": 1})
+        yield Out(0)
+
+    return app
+
+
+NAMED = {"password": "[REDACTED]", "plain": "ok", "n": {"api_key": "[REDACTED]", "k": 1}}
+
+
+@pytest.mark.parametrize("argv", [["go"], ["tail", "--stream"]])
+def test_ndjson_warning_line_masks_a_credential_named_context_key(argv: list[str]) -> None:
+    # stderr is a log layer: a warning's context is masked by key name as an error's is
+    # there (REQ-F-034, #723)
+    out, err = io.StringIO(), io.StringIO()
+    named_app().run(
+        [*argv, "--format", "ndjson"], stdin=io.StringIO(), stdout=out, stderr=err, env={}
+    )
+    assert "hunter6" not in err.getvalue()
+    [warning] = [json.loads(line) for line in err.getvalue().splitlines()]
+    assert warning == {"code": "NAMED", "context": NAMED, "message": "w"}
+
+
+def test_the_envelope_warnings_on_stdout_keep_a_credential_named_context_key() -> None:
+    # stdout is not redacted by name, as an error's context in the envelope is not
+    envelope = named_app().call("go", {})
+    assert envelope.warnings[0].context == {
+        "password": "hunter6",
+        "plain": "ok",
+        "n": {"api_key": "hunter6", "k": 1},
+    }
 
 
 @pytest.mark.parametrize("argv", [["go"], ["tail", "--stream"], ["tail", "--no-stream"]])
