@@ -451,7 +451,7 @@ event that is a list stays one line), a single result as one line, and nothing f
 data. Keys are sorted and values masked and redacted as in the envelope, and `--fields`
 applies. The status goes elsewhere: the exit code, and on stderr one JSON line each for
 the error (`{"error": {...}}`, credential-named context `[REDACTED]`), every warning
-(a `WarningDetail` object), a cut page (`{"pagination": {...}}`), and `ctx.log` lines.
+(a `WarningDetail` object, its credential-named context `[REDACTED]` too), a cut page (`{"pagination": {...}}`), and `ctx.log` lines.
 `--max-output` caps what a buffered answer writes: whole records only, stopping before
 the first that would pass the cap, so a first record larger than the cap leaves stdout
 empty. A stream is capped record by record, as `jsonl` caps each envelope: a record over
