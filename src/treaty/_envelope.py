@@ -71,6 +71,20 @@ def class_reads(value: object) -> bool:
     return True
 
 
+_UNREAD = object()
+"""What ``member_value`` returns for a member whose ``value`` read raises"""
+
+
+def member_value(member: Enum) -> object:
+    """``member.value``, or ``_UNREAD`` when the read raises: an Enum subclass may define
+    ``value`` as its own property, user code, and the member is then written as
+    ``[UNPRINTABLE]`` (#784)"""
+    try:
+        return member.value
+    except Exception:  # noqa: BLE001 - an Enum's own value property is user code
+        return _UNREAD
+
+
 def json_safe(value: object, *, keep_keys: bool = False) -> object:
     """Error context is diagnostic and holds whatever a parser or handler put there:
     rejected input (NaN, an int too long for ``str()``, deep nesting) or objects such
@@ -113,7 +127,8 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
                 return f"an integer of {value.bit_length()} bits"
             return int(value)  # an IntEnum or other subclass as a plain number
         if isinstance(value, Enum):
-            return safe(value.value, depth + 1, path)
+            held = member_value(value)
+            return UNPRINTABLE if held is _UNREAD else safe(held, depth + 1, path)
         if not isinstance(value, (Mapping, list, tuple, set, frozenset)):
             return printed(value)
         inner = _entered(value, path)
@@ -141,15 +156,17 @@ def _kept_whole(value: object) -> bool:
 def masked_by_name(value: object, kept: Callable[[object], bool] = _kept_whole) -> object:
     """``value`` with each item under a secret name ``[REDACTED]``: a mapping's value whose
     key names one by either of its texts (``key_name``, #694), and a namedtuple's field
-    whose name does (#600). For a log layer, read before the value is made JSON, where a
-    namedtuple becomes a plain list and a key its ``str``, and both names are gone. The
-    value itself when nothing is masked, so its JSON is as before. Walked as ``json_safe``
-    walks it: past its depth limit or node budget the rest is ``...``, and a container
-    met again inside itself is ``[CYCLE]``, as it writes them, so the conversion after
-    never walks into an unmasked copy. An object whose ``__class__`` read raises is left
-    for it to write as its placeholder. A value ``kept`` holds, such as a registered
-    scalar the conversion hands its own ``serialize=``, is left as it is: rebuilt with a
-    ``[REDACTED]`` item, that code may refuse it and crash the run"""
+    whose name does (#600), also inside a plain Enum member's value, which the conversion
+    writes in the member's place (#784). For a log layer, read before the value is made
+    JSON, where a namedtuple becomes a plain list and a key its ``str``, and both names are
+    gone. The value itself when nothing is masked, so its JSON is as before. Walked as
+    ``json_safe`` walks it: past its depth limit or node budget the rest is ``...``, and a
+    container met again inside itself is ``[CYCLE]``, as it writes them, so the conversion
+    after never walks into an unmasked copy. An object whose ``__class__`` read raises, or
+    a member whose ``value`` read does, is left for it to write as its placeholder. A
+    value ``kept`` holds, such as a registered scalar the conversion hands its own
+    ``serialize=``, is left as it is: rebuilt with a ``[REDACTED]`` item, that code may
+    refuse it and crash the run"""
     # Imported here, not at the top: _redact imports this module
     from ._redact import (
         CYCLE,
@@ -182,8 +199,14 @@ def masked_by_name(value: object, kept: Callable[[object], bool] = _kept_whole) 
     def walk(value: object, depth: int, path: frozenset[int]) -> object:
         if depth > _MAX_DEPTH or budget.spent():
             return CUT
+        if not class_reads(value):
+            return value
+        # A plain Enum member is written as its value, walked one level down as json_safe
+        # walks it; an int or str enum is written as the number or the text (#784)
+        if isinstance(value, Enum) and not isinstance(value, (int, float, str)):
+            return value if kept(value) else member(value, depth, path)
         # Any Mapping, as json_safe walks one, such as a mappingproxy
-        if not class_reads(value) or not isinstance(value, (Mapping, list, tuple, set, frozenset)):
+        if not isinstance(value, (Mapping, list, tuple, set, frozenset)):
             return value
         if kept(value):
             return value
@@ -213,6 +236,14 @@ def masked_by_name(value: object, kept: Callable[[object], bool] = _kept_whole) 
             for i, v in enumerate(items)
         ]
         return value if same(new, items) else _tuple(value, items, new)
+
+    def member(value: Enum, depth: int, path: frozenset[int]) -> object:
+        held = member_value(value)
+        if held is _UNREAD:  # left for the conversion to write as its placeholder
+            return value
+        new = walk(held, depth + 1, path)
+        # Masked inside: the masked value in the member's place, as it is written
+        return value if new is held else new
 
     shown = walk(value, 0, frozenset())
     # Nothing masked: the value as it is, cut and cycles left to the conversion
