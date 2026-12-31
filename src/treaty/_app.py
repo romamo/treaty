@@ -4244,7 +4244,18 @@ def _judged_context(error: ErrorDetail) -> dict[object, object]:
 def _audit_jsonable(key: str, value: object, scalars: ScalarRegistry, base: Path) -> object:
     """An audited argument's ``audit_jsonable``, masked by name first, while a namedtuple
     still has its field names: made JSON, it is a plain list and they are gone (#600)"""
-    return audit_jsonable(key, masked_by_name(value), scalars, base=base)
+    return audit_jsonable(key, masked_by_name(value, _converted_own(scalars)), scalars, base=base)
+
+
+def _converted_own(scalars: ScalarRegistry) -> Callable[[object], bool]:
+    """Whether a value is written by its own code, a registered scalar's ``serialize=`` or
+    an output adapter: ``masked_by_name`` leaves it whole, never handing that code a value
+    rebuilt with a ``[REDACTED]`` item it may refuse"""
+
+    def own(value: object) -> bool:
+        return scalars.for_value(value) is not None or scalars.adapters.for_value(value) is not None
+
+    return own
 
 
 def _logged_value(error: ErrorDetail, key: object, value: object) -> object:
@@ -7491,7 +7502,8 @@ class _Run:
             # The stderr lines mask by name what stdout keeps, a namedtuple's field among
             # it, read before to_jsonable makes it a list (#600); an External value is read
             # as _protect masks it
-            masked = {k: v if k in outside else masked_by_name(v) for k, v in plain.items()}
+            own = _converted_own(self.app.scalars)
+            masked = {k: v if k in outside else masked_by_name(v, own) for k, v in plain.items()}
             logged = None
             if any(masked[k] is not v for k, v in plain.items()):
                 named = to_jsonable(

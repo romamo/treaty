@@ -140,6 +140,26 @@ def test_the_ndjson_warning_line_masks_a_namedtuple_field_named_like_a_secret() 
     }
 
 
+Code = namedtuple("Code", ["token"])
+
+
+def test_a_registered_scalar_namedtuple_is_left_to_its_serialize() -> None:
+    # Its serialize= writes it, as on stdout: never handed a [REDACTED] item it may
+    # refuse, which turned the Exit into a crash
+    app = App("probe", version="1.0.0")
+    app.scalar(Code, parse=Code, serialize=lambda c: str(int(c.token) * 2))
+
+    @app.command("fail", description="Fail", danger_level="safe", exit_codes=("NOT_FOUND",))
+    def fail(args: NoArgs, ctx: Ctx) -> Out:
+        raise Exit.NOT_FOUND("gone", context={"c": Code("21")})
+
+    out, err = io.StringIO(), io.StringIO()
+    argv = ["fail", "--format", "ndjson"]
+    code = app.run(argv, stdin=io.StringIO(), stdout=out, stderr=err, env={}, isatty=False)
+    [line] = [json.loads(line) for line in err.getvalue().splitlines() if '"error"' in line]
+    assert (code, line["error"]["code"], line["error"]["context"]) == (5, "NOT_FOUND", {"c": "42"})
+
+
 def test_the_audit_entry_masks_a_namedtuple_field_named_like_a_secret(tmp_path: Path) -> None:
     log = tmp_path / "audit.jsonl"
     run(["creds"], env={"PROBE_AUDIT_LOG": str(log)})

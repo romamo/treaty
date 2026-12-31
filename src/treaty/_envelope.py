@@ -8,7 +8,7 @@ import math
 import operator
 import re
 import sys
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
 from typing import IO
@@ -134,7 +134,11 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
     return safe(value, 0, frozenset())
 
 
-def masked_by_name(value: object) -> object:
+def _kept_whole(value: object) -> bool:
+    return False
+
+
+def masked_by_name(value: object, kept: Callable[[object], bool] = _kept_whole) -> object:
     """``value`` with each item under a secret name ``[REDACTED]``: a mapping's value whose
     key names one by either of its texts (``key_name``, #694), and a namedtuple's field
     whose name does (#600). For a log layer, read before the value is made JSON, where a
@@ -143,7 +147,9 @@ def masked_by_name(value: object) -> object:
     walks it: past its depth limit or node budget the rest is ``...``, and a container
     met again inside itself is ``[CYCLE]``, as it writes them, so the conversion after
     never walks into an unmasked copy. An object whose ``__class__`` read raises is left
-    for it to write as its placeholder"""
+    for it to write as its placeholder. A value ``kept`` holds, such as a registered
+    scalar the conversion hands its own ``serialize=``, is left as it is: rebuilt with a
+    ``[REDACTED]`` item, that code may refuse it and crash the run"""
     # Imported here, not at the top: _redact imports this module
     from ._redact import (
         CYCLE,
@@ -177,6 +183,8 @@ def masked_by_name(value: object) -> object:
         if depth > _MAX_DEPTH or budget.spent():
             return CUT
         if not class_reads(value) or not isinstance(value, (dict, list, tuple, set, frozenset)):
+            return value
+        if kept(value):
             return value
         inner = _entered(value, path)
         if inner is None:
