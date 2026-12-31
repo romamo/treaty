@@ -123,6 +123,13 @@ def test_a_str_subclass_context_key_secret_by_either_text_is_redacted_on_the_ndj
         assert json.loads(err)["error"]["context"] == expected, context
 
 
+def test_a_top_level_key_whose_str_raises_prints_unprintable_on_the_plain_lines() -> None:
+    # Its __str__ is user code: the line names it [UNPRINTABLE], as the ndjson line does,
+    # and the run still ends with its error written, never the exception (#585, #708)
+    err = _stderr({Unprintable("password"): WORD}, "plain")
+    assert err == "probe: NOT_FOUND: Missing.\n  [UNPRINTABLE]: [REDACTED]\n"
+
+
 def test_ordinary_context_keys_print_as_before_on_both_stderr_paths() -> None:
     context: dict[object, object] = {"password": WORD, "plain": "ok", "n": {"token": 1, "k": 2}}
     assert _stderr(context, "plain") == (

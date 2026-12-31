@@ -8214,12 +8214,14 @@ class _Run:
                 # except treaty's own fields that hold names
                 for raw, value in context.items():
                     key = _context_key(raw)
-                    printed: object = (
+                    masked: object = (
                         value
                         if (error.code, key) in NAME_CONTEXT
                         else scrub(_context_name(raw), value)
                     )
-                    self.err.write(visible(f"  {key}: {_context_text(printed)}") + "\n")
+                    # printed: a str subclass key's __str__ is user code, and may raise
+                    line = f"  {printed(key)}: {_context_text(masked)}"
+                    self.err.write(visible(line) + "\n")
             for line in rows:
                 self.err.write(line + "\n")
             suggestion = envelope.error.suggestion
