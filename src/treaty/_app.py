@@ -4240,13 +4240,17 @@ def _judged_context(error: ErrorDetail) -> dict[object, object]:
     }
 
 
-def _judged_warning(warning: WarningDetail) -> dict[str, object]:
+def _judged_warning(warning: WarningDetail, judged: dict[str, object] | None) -> dict[str, object]:
     """A warning as its ``--format ndjson`` line on stderr writes it: its context masked
     by key name at any depth, as an error's context is on that log layer (REQ-F-034,
     #723). treaty's own warnings put no names under a credential-named key, so none is
     exempt, as ``NAME_CONTEXT``'s fields are for errors. The envelope's ``warnings`` on
-    stdout keep their values: stdout is not redacted by name"""
+    stdout keep their values: stdout is not redacted by name. ``judged`` is a
+    ``ctx.warn`` context already masked by its own keys (#733), judged again here by
+    their written text"""
     reported = warning.to_json()
+    if judged is not None and "context" in reported:
+        reported["context"] = judged
     context = reported.get("context")
     if isinstance(context, dict):
         reported["context"] = {
@@ -4549,6 +4553,11 @@ class _Run:
         """Why ``payload_stdin`` is None"""
         self.warnings: list[WarningDetail] = []
         """``ctx.warn`` entries of the command that runs now, added to its envelopes"""
+        self.warning_lines: dict[int, tuple[WarningDetail, dict[str, object]]] = {}
+        """The context a ``ctx.warn`` warning's ``ndjson`` line on stderr starts from, by
+        the warning's id, for it and for the envelope's copy of it: each value masked
+        under its key judged by both texts, read before ``json_safe`` writes the key by
+        its ``str`` (#733)"""
         self.warnings_shown: list[WarningDetail] = []
         """Warnings a text format already wrote to stderr, so none is written twice: a
         stream's events carry every warning raised before them (#152)"""
@@ -5430,7 +5439,12 @@ class _Run:
             raise ValueError(f"warning code {code!r} is not UPPER_SNAKE_CASE")
         safe = json_safe(dict(context))
         assert isinstance(safe, dict)
-        self.warnings.append(WarningDetail(code, message, context=safe))
+        warning = WarningDetail(code, message, context=safe)
+        self.warnings.append(warning)
+        # Judged by its own keys first, as an error's context is (#708, #733)
+        judged = json_safe({key: scrub(_context_name(key), v) for key, v in context.items()})
+        assert isinstance(judged, dict)
+        self.warning_lines[id(warning)] = (warning, judged)
 
     def _teardown_failed(self, command: Command, args: object) -> Callable[[str, Exception], None]:
         """A failed ``release`` or ``cleanup=``: the traceback on stderr and a
@@ -5664,8 +5678,19 @@ class _Run:
         for warning in source[len(shown) :]:
             context = redacted(dict(warning.context), redact)
             assert isinstance(context, dict)
-            shown.append(WarningDetail(warning.code, redact(warning.message), context=context))
+            copy = WarningDetail(warning.code, redact(warning.message), context=context)
+            shown.append(copy)
+            if (line := self._warning_line(warning)) is not None:
+                judged = redacted(line, redact)
+                assert isinstance(judged, dict)
+                self.warning_lines[id(copy)] = (copy, judged)
         return tuple(shown)
+
+    def _warning_line(self, warning: WarningDetail) -> dict[str, object] | None:
+        """The context ``warning``'s ``ndjson`` line starts from, when ``ctx.warn`` raised
+        it (#733); None for any other, whose keys are treaty's own text"""
+        entry = self.warning_lines.get(id(warning))
+        return None if entry is None or entry[0] is not warning else entry[1]
 
     def arg_error(self, exc: ParseError, *, code: str | None = None, **kw: Any) -> Envelope:
         # An args __post_init__, a scalar's parse= or an exec_fallback may pass anything
@@ -8303,7 +8328,8 @@ class _Run:
                     fresh.append(warning)
                     self.ndjson_shown[key] += 1
         for warning in fresh:
-            line = json.dumps(_judged_warning(warning), separators=(",", ":"))
+            judged = _judged_warning(warning, self._warning_line(warning))
+            line = json.dumps(judged, separators=(",", ":"))
             self.err.write(line + "\n", Level.WARN)
 
     def _warning_lines(self, envelope: Envelope) -> None:
@@ -8493,6 +8519,7 @@ class _Run:
                         break
         # What follows answers the plan, not its last line
         self.current, self.pinned, self.retrier, self.warnings = plan_command, None, None, []
+        self.warning_lines = {}
         self.args, self.invocation, self.fallback = None, None, None
         self.stable = self.stable_all
         if (received := self.cancellation.received) is not None:
@@ -8774,6 +8801,7 @@ class _Run:
                 continue
             # One command per line
             self.warnings, self.token, self.config_file = [], None, None
+            self.warning_lines = {}
             self.current, self.pinned, self.retrier, self.args = None, None, None, None
             self.invocation, self.fallback = None, None
             self.session, self.processes, self.cache = None, None, None
