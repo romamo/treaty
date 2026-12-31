@@ -1019,22 +1019,25 @@ def test_a_path_in_a_caught_exits_data_is_redacted(text: str, shown: str, fmt: s
     assert status == 0, err
     assert SECRET not in out + err
     cwd = Path.cwd()
+    # /tmp has no drive on Windows, so it is joined to the working directory there too
+    absolute = str(cwd / "/tmp" / shown / "notes")
     if fmt == "json":
         caught = json.loads(out)["data"]["caught"]
         assert caught == {
-            "absolute": f"/tmp/{shown}/notes",
+            "absolute": absolute,
             "relative": [str(cwd / shown / "notes")],
             "hiding": str(cwd / shown),
         }
     else:
-        assert f"caught.absolute: /tmp/{shown}/notes" in out
+        assert f"caught.absolute: {absolute}" in out
         assert str(cwd / shown / "notes") in out
 
 
 def test_a_path_on_its_way_to_a_log_is_redacted_by_its_text() -> None:
     # A log layer's walk reads a path as the text it is printed as
     redact = replacer({SECRET})
-    assert scrub("note", {"at": Path(f"/tmp/{SECRET}")}, redact) == {"at": "/tmp/[REDACTED]"}
+    shown = str(Path("/tmp") / "[REDACTED]")
+    assert scrub("note", {"at": Path(f"/tmp/{SECRET}")}, redact) == {"at": shown}
     clean = Path("/tmp/ann")
     assert scrub("note", clean, redact) is clean
 
