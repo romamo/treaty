@@ -7438,6 +7438,15 @@ class _Run:
                     adapters=self.app.scalars.adapters,
                     stable=self.stable,
                 )
+        except SchemaError as err:
+            # The path of the refused value, as a returned value's refusal names it (#776)
+            message = f"Command {command.path} raised {exc.name} with {err}"
+            return self._broken(
+                command, "INVALID_EXIT", message, started, meta, path=value_path(err.at)
+            )
+        except Exception as err:  # noqa: BLE001 - a scalar's serialize= is handler code
+            return self._crashed(command, args, err, started, meta)
+        try:
             # treaty.External marks a value from outside the tool; _protected masks and tags
             # A value whose __class__ read raises is no External; to_jsonable writes its
             # placeholder (#651)
@@ -7455,6 +7464,7 @@ class _Run:
             )
             context = redacted(jsonable, redact)
         except SchemaError as err:
+            # No path: one in the context is no path in the data
             message = f"Command {command.path} raised {exc.name} with {err}"
             return self._broken(command, "INVALID_EXIT", message, started, meta)
         except Exception as err:  # noqa: BLE001 - a scalar's serialize= is handler code
