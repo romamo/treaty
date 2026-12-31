@@ -429,6 +429,10 @@ class JudgedKey(str):
         new.name = name
         return new
 
+    def __reduce__(self) -> tuple[type[JudgedKey], tuple[str, str]]:
+        # copy and pickle remake it from both texts: str's own passes only the first
+        return JudgedKey, (str(self), self.name)
+
 
 def judged_keys(raw: object, safe: object) -> object:
     """``safe``, ``raw`` as ``json_safe`` and the redaction made it, with each key a ``str``

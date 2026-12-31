@@ -3,8 +3,10 @@ both texts (#694): the one ``json.dumps`` writes for it, its underlying string, 
 ``str``. A key holding ``"password"`` whose ``__str__`` returns ``"x"`` still has its value
 written ``[REDACTED]``, and so does one whose ``__str__`` names the secret instead."""
 
+import copy
 import io
 import json
+import pickle
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -218,6 +220,17 @@ def test_a_parse_error_context_key_inside_a_list_is_judged_by_both_texts() -> No
     _, err = _raised("ParseError", context, "ndjson")
     assert WORD not in err
     assert json.loads(err)["error"]["context"] == {"n": [{"x": "[REDACTED]"}, [{"k": 1}]]}
+
+
+def test_a_parse_error_envelope_with_a_judged_key_copies_and_pickles() -> None:
+    # app.call hands the envelope to the caller: a key judged by its other text still
+    # copies and pickles as the plain str key it was before (#724)
+    context: dict[object, object] = {Disguised("password"): WORD}
+    envelope = raising_app("ParseError", context).call("get", {})
+    assert envelope.error is not None
+    for copied in (copy.deepcopy(envelope), pickle.loads(pickle.dumps(envelope))):  # noqa: S301
+        assert copied.error is not None
+        assert copied.error.context == envelope.error.context
 
 
 class Refusing:
