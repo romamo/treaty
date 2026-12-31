@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from treaty import App, Ctx, Exit, NoArgs
+from treaty import App, Batch, Ctx, Exit, NoArgs, Page
 
 
 class Nameless(type):
@@ -48,6 +48,10 @@ class Mute(metaclass=Textless):
 
 class Loop(list[object], metaclass=Nameless):
     pass
+
+
+class Word(str, metaclass=Nameless):
+    """Text whose JSON form is a string, no object, array, or null"""
 
 
 class NamelessEnum(Nameless, EnumType):
@@ -95,6 +99,18 @@ def nameless_app() -> App:
     def ctx(args: NoArgs, ctx: Ctx) -> dict[str, bool]:
         raise Exit.NOT_FOUND("missing", context={"v": Ghost(), "ok": 1})
 
+    @app.command("word", description="Word", danger_level="safe", exit_codes=())
+    def word(args: NoArgs, ctx: Ctx) -> dict[str, object]:
+        return Word("x")  # type: ignore[return-value]
+
+    @app.command("batch", description="Batch", danger_level="mutating", exit_codes=())
+    def batch(args: NoArgs, ctx: Ctx) -> Batch[dict[str, object]]:
+        return Ghost()  # type: ignore[return-value]
+
+    @app.command("page", description="Page", danger_level="safe", exit_codes=(), paginated=True)
+    def page(args: NoArgs, ctx: Ctx) -> Page[dict[str, object]]:
+        return Ghost()  # type: ignore[return-value]
+
     return app
 
 
@@ -113,6 +129,9 @@ def run(argv: list[str]) -> tuple[int, dict[str, object], str]:
         ("textless-key", "dict keys must be str"),
         ("loop", "contains itself"),
         ("member", "holds itself"),
+        ("word", "not an object, array, or null"),
+        ("batch", "not a treaty.Batch"),
+        ("page", "not a list or a treaty.Page"),
     ],
 )
 def test_data_whose_type_name_cant_be_read_is_refused_not_a_crash(argv: str, words: str) -> None:
