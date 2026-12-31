@@ -77,10 +77,10 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
     ``[UNPRINTABLE]`` when their ``__str__`` raises. A mapping key whose text an earlier
     key took, such as ``"1"`` after ``1`` or a second ``[UNPRINTABLE]``, is suffixed
     ``#2``, ``#3``, and so on, as the redaction walk's are (#589).
-    A container met again inside itself becomes ``[CYCLE]`` there (#583), and past
-    ``MAX_NODES`` values the rest is ``...`` (#598). With ``keep_keys``, a mapping key
-    json.dumps spells itself (``True``, ``None``, ``1.5``) stays as it is, so a terminal
-    still prints it as JSON spells it (#606)"""
+    A container met again inside itself becomes ``[CYCLE]`` there (#583), past
+    ``MAX_NODES`` values the rest is ``...`` (#598), and a set is sorted by text (#607).
+    With ``keep_keys``, a mapping key json.dumps spells itself (``True``, ``None``,
+    ``1.5``) stays as it is, so a terminal still prints it as JSON spells it (#606)"""
     # Imported here, not at the top: _redact imports this module, so a top-level import
     # would be circular. The cycle marker and the path step are #581's, not a second copy
     from ._redact import CYCLE, _entered
@@ -128,9 +128,44 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
                 # A key whose text another took, such as "1" after 1, is suffixed (#589)
                 shown[unique(text, shown)] = safe(v, depth + 1, inner)
             return shown
-        return [safe(v, depth + 1, inner) for v in value]
+        items = [safe(v, depth + 1, inner) for v in value]
+        if isinstance(value, (set, frozenset)):
+            # A set has no order, and a string's hash follows the seed: sorted by text, it
+            # reads the same on every run (#607, D-11)
+            return SetItems(sorted(items, key=set_order))
+        return items
 
     return safe(value, 0, frozenset())
+
+
+class SetItems(list[object]):
+    """A set's items as ``json_safe`` writes them, sorted by ``set_order``. A redaction
+    walk sorts them again once it has redacted them, so ``[REDACTED]`` sits where its own
+    text sorts, never where the secret's did (#607)"""
+
+    __slots__ = ()
+
+
+_JSON_KINDS = (type(None), bool, int, float, str, list, dict)
+
+
+def set_order(item: object) -> tuple[str, int]:
+    """Where a JSON value sorts among a set's items: by its text, then by its JSON kind, so
+    two items of one text, such as ``5`` and ``"5"``, sort the same on every run too
+    (#607). Neither runs the item's own code: the kind is read from ``type()``, and the text
+    is a string's own characters, a number's spelling, or an array's or object's JSON"""
+    kind = next(i for i, k in enumerate(_JSON_KINDS) if issubclass(type(item), k))
+    if item is None or type(item) is bool:  # no subclass of either: spelled as it prints
+        text = str(item)
+    elif isinstance(item, str):
+        text = str.__str__(item)
+    elif isinstance(item, float):
+        text = float.__repr__(item)
+    elif isinstance(item, int):
+        text = int.__repr__(item)
+    else:
+        text = json.dumps(item, ensure_ascii=False)
+    return text, kind
 
 
 def unique(key: str, taken: Collection[object]) -> str:
