@@ -7600,7 +7600,10 @@ class _Run:
                 continue
             forms: list[object] = [value, str(value), repr(value)]
             if not isinstance(value, (str, int, float)):
-                forms.append(to_jsonable(value, self.app.scalars, base=self.cwd))
+                # A type JSON can't hold, such as a deque, has no JSON form to learn; its
+                # value, str and repr spellings above still are (#788)
+                with contextlib.suppress(SchemaError):
+                    forms.append(to_jsonable(value, self.app.scalars, base=self.cwd))
             for form in forms:
                 if isinstance(form, str) and len(form) >= MIN_REDACTED:
                     spellings.update({form, repr(form)[1:-1]})
