@@ -193,3 +193,15 @@ def test_a_small_tuple_key_reads_as_str_writes_it() -> None:
         str(key).replace("b", "B"): 1
     }
     assert redacted({key: 1}, str) == {key: 1}
+
+
+def test_a_list_chain_in_a_dataclass_is_cut_and_a_deep_one_is_unprintable() -> None:
+    chain: list[object] = [WORD]
+    for _ in range(31):
+        chain = [chain, chain]
+    text = printed(Pair(chain))
+    assert text.startswith("Pair(left=[[[") and text.endswith(CUT)
+    deep: object = 0
+    for _ in range(sys.getrecursionlimit() + 1):
+        deep = (deep,)
+    assert printed(deep) == UNPRINTABLE
