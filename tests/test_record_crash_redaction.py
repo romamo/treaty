@@ -341,6 +341,63 @@ def test_a_parsed_secret_array_holding_itself_is_walked_once() -> None:
     assert _spellings(looped) == set()
 
 
+def scan_logging(token_json: str, fmt: str, logged: str) -> str:
+    """Stderr of a handler that catches its record's RECORD_INVALID and logs ``logged``"""
+    app = App("flags", version="1.0.0")
+
+    @app.command("scan", description="Scan logins", danger_level="safe",
+                 exit_codes=(), stdin_records=Login)  # fmt: skip
+    def scan(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        try:
+            next(ctx.stdin_records)
+        except CliExit as exc:
+            ctx.log(f"skipped: {exc.message}")
+        ctx.log(logged)
+        return {"count": 0}
+
+    err = io.StringIO()
+    code = app.run(
+        ["scan", "--format", fmt, "-v"],
+        stdin=io.StringIO('{"user": "ann", "api_token": ' + token_json + "}\n"),
+        stdout=io.StringIO(),
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    assert code == 0, err.getvalue()
+    assert "skipped: line 1: 'api_token' expects a string" in err.getvalue()
+    return err.getvalue()
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+@pytest.mark.parametrize(
+    "token",
+    [[["hunter2222"]], [{"key": "hunter2222"}], {"a": [["hunter2222"]]}, [[[["hunter2222"]]]]],
+)
+def test_a_secret_nested_at_any_depth_is_redacted_alone(token: object, fmt: str) -> None:
+    # An inner value of a secret field's nested arrays and mappings, quoted alone (#577)
+    err = scan_logging(json.dumps(token), fmt, "inner value hunter2222 seen")
+    assert "hunter2222" not in err
+    assert "inner value [REDACTED] seen" in err
+
+
+def test_a_secret_nested_past_the_recursion_limit_is_redacted_alone() -> None:
+    # The walk reaching the inner value needs no recursion (#577)
+    deep = "[" * 5000 + '"hunter2222"' + "]" * 5000
+    err = scan_logging(deep, "json", "inner value hunter2222 seen")
+    assert "hunter2222" not in err
+
+
+def test_a_parsed_secret_holding_itself_learns_its_inner_value() -> None:
+    # A scalar's parse= may build a value that holds itself; the walk ends (#577)
+    looped: list[object] = [["hunter2222"]]
+    looped.append(looped)
+    assert "hunter2222" in _spellings(looped)
+    mapping: dict[str, object] = {"inner": [{"k": "hunter2222"}]}
+    mapping["self"] = mapping
+    assert "hunter2222" in _spellings(mapping)
+
+
 def test_a_redactor_made_before_a_record_fails_redacts_its_secrets_after() -> None:
     # A held handler thread's redactor is made before the handler reads a record (#557)
     learned = LearnedSecrets()
