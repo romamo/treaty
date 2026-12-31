@@ -7464,8 +7464,12 @@ class _Run:
             )
             context = redacted(jsonable, redact)
         except SchemaError as err:
-            # No path: one in the context is no path in the data
-            message = f"Command {command.path} raised {exc.name} with {err}"
+            # No path: one in the context is no path in the data. The message says where the
+            # value was, since the data's refusal reads the same otherwise (#778)
+            message = (
+                f"Command {command.path} raised {exc.name} with a value in its context that "
+                f"has no JSON form: {err}"
+            )
             return self._broken(command, "INVALID_EXIT", message, started, meta)
         except Exception as err:  # noqa: BLE001 - a scalar's serialize= is handler code
             return self._crashed(command, args, err, started, meta)
