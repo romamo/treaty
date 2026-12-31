@@ -125,6 +125,7 @@ from ._envelope import (
     class_reads,
     clean,
     json_safe,
+    json_safe_entries,
     open_escape,
     printed,
     serialize,
@@ -290,6 +291,7 @@ from ._redact import (
     mask_credentials,
     masking,
     redacted,
+    redacted_entries,
     replacer,
     scrub,
     scrub_fields,
@@ -5697,7 +5699,8 @@ class _Run:
             suggestion = None if suggestion is None else redact(suggestion)
             # json_safe bounds the depth the redaction walks, as the envelope's own does
             context = cast(dict[str, object], redacted(json_safe(context), redact))
-            items = cast(list[dict[str, object]], redacted(json_safe(items), redact))
+            # One budget for every entry, each still a mapping past it (#744)
+            items = redacted_entries(json_safe_entries(items), redact)
         corrected = context.get("corrected_input")
         return self._envelope(
             entry.code.value,

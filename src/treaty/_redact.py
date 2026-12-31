@@ -144,6 +144,29 @@ def redacted(
     return _redacted(value, redact, frozenset(), cut, sets, _budget(cut), serial)
 
 
+def redacted_entries(
+    entries: list[dict[str, object]], redact: Callable[[str], str]
+) -> list[dict[str, object]]:
+    """``redacted`` of an error's ``errors`` entries, ``json_safe_entries``'s result, as
+    one walk of the list: they share one budget, but past it each entry stays a mapping of
+    its keys, its values cut to ``...``, never the entry itself (#744)"""
+    budget = _budget(cut=True)
+    budget.spent()  # the list, counted as the walk of it counts it
+    inner = _entered(entries, frozenset())
+    assert inner is not None, "a new path holds no container"
+    out: list[dict[str, object]] = []
+    for entry in entries:
+        budget.spent()  # the entry, counted, though past the budget it is still written
+        within = _entered(entry, inner)
+        assert within is not None, "an entry is a new mapping, never the list itself"
+        walked = [
+            (k, _redacted(v, redact, within, True, False, budget, None)) for k, v in entry.items()
+        ]
+        # A key redacted is still text
+        out.append(cast(dict[str, object], _keyed(walked, redact)))
+    return out
+
+
 def _budget(cut: bool) -> NodeBudget:
     """A new walk's node budget. With ``cut`` off, for a command's data (the
     ``exec_fallback`` result, the entries ``audit-log`` reads back), one no walk spends:
