@@ -522,8 +522,18 @@ class _Jsonable:
         if isinstance(value, Enum):
             # Its value converted too, as a member of an Enum with a dataclass mixin holds
             # a dataclass there: one with no JSON form is refused here, never left for
-            # json.dumps to raise once the envelope is written (#712)
-            return self.value(value.value, depth)
+            # json.dumps to raise once the envelope is written (#712). A member whose value
+            # is the member itself is refused as a container that holds itself is
+            if id(value) in self.open:
+                raise SchemaError(
+                    f"a {type(value).__name__} member whose value holds itself, which has "
+                    "no JSON form"
+                )
+            self.open.add(id(value))
+            try:
+                return self.value(value.value, depth)
+            finally:
+                self.open.discard(id(value))
         if isinstance(value, int) and not isinstance(value, bool) and value.bit_length() > 10_000:
             try:
                 str(value)

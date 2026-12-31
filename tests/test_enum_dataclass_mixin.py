@@ -25,6 +25,13 @@ class Opaque(Enum):
     THING = object()
 
 
+class Selfish(Enum):
+    ME = 1
+
+    def __init__(self, _: int) -> None:
+        self._value_ = self
+
+
 class Color(Enum):
     RED = "red"
 
@@ -57,6 +64,15 @@ def enum_app() -> App:
     def raised(args: NoArgs, ctx: Ctx) -> dict[str, object]:
         raise Exit.CONFLICT("taken", code="TAKEN", data={"corner": Corner.ONE},
                             context={"corner": Corner.ONE})  # fmt: skip
+
+    @app.command("selfish", description="Selfish", danger_level="safe", exit_codes=())
+    def selfish(args: NoArgs, ctx: Ctx) -> dict[str, object]:
+        return {"me": Selfish.ME}
+
+    @app.command("selfish-exit", description="Selfish exit", danger_level="safe",
+                 exit_codes=("CONFLICT",))  # fmt: skip
+    def selfish_exit(args: NoArgs, ctx: Ctx) -> dict[str, object]:
+        raise Exit.CONFLICT("taken", code="TAKEN", context={"me": Selfish.ME})
 
     return app
 
@@ -96,3 +112,16 @@ def test_plain_int_and_str_enum_members_are_written_as_before() -> None:
     code, out, _ = run(["plain"])
     assert code == 0
     assert json.loads(out)["data"] == {"color": "red", "level": 2, "mode": "fast"}
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"), [("selfish", "INVALID_OUTPUT"), ("selfish-exit", "INVALID_EXIT")]
+)
+def test_a_member_whose_value_is_itself_is_refused_not_a_recursion_error(
+    argv: str, expected: str
+) -> None:
+    # As a container that holds itself is: converting its value never ends
+    code, out, err = run([argv])
+    error = json.loads(out)["error"]
+    assert error["code"] == expected, err
+    assert "holds itself" in error["message"]
