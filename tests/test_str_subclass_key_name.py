@@ -187,3 +187,49 @@ def test_an_audit_entry_masks_a_disguised_key_and_counts_it_as_scrub_does() -> N
     value = {Disguised("password"): list(range(20_000)), "after": "kept"}
     assert _audited(value) == _scrubbed(value)
     assert _audited(value) == {"password": "[REDACTED]", "after": "kept"}
+
+
+def log_app(field: object) -> App:
+    app = App("probe", version="1.0.0")
+
+    @app.command("get", description="Get", danger_level="safe", exit_codes=())
+    def get(args: NoArgs, ctx: Ctx) -> dict[str, bool]:
+        ctx.log("seen", n=field)
+        return {"ok": True}
+
+    return app
+
+
+def _logged(field: object, fmt: str) -> str:
+    err = io.StringIO()
+    log_app(field).run(
+        ["get", "--format", fmt, "-vv"],
+        stdin=io.StringIO(),
+        stdout=io.StringIO(),
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    return err.getvalue()
+
+
+# Each direction, as the nested key in a ctx.log field's value: judged by both texts before
+# json_safe writes it by its str (#707). A key whose __str__ raises is written, not raised
+LOG_FIELDS = [
+    ({Disguised("password"): WORD}, {"x": "[REDACTED]"}),
+    ({Named("label"): WORD}, {"password": "[REDACTED]"}),
+    ({"in": {Disguised("password"): WORD}}, {"in": {"x": "[REDACTED]"}}),
+    ({"in": [{Named("label"): WORD}]}, {"in": [{"password": "[REDACTED]"}]}),
+    ({Unprintable("password"): WORD}, {"[UNPRINTABLE]": "[REDACTED]"}),
+    ({Disguised("label"): WORD, "k": 1}, {"x": WORD, "k": 1}),
+]
+
+
+def test_a_nested_ctx_log_key_secret_by_either_text_is_redacted() -> None:
+    for field, expected in LOG_FIELDS:
+        err = _logged(field, "ndjson")
+        [line] = [json.loads(line) for line in err.splitlines() if '"seen"' in line]
+        assert line["fields"] == {"n": expected}, field
+        if expected != {"x": WORD, "k": 1}:
+            assert WORD not in err, field
+            assert WORD not in _logged(field, "plain"), field
