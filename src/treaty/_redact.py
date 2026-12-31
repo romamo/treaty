@@ -156,7 +156,10 @@ def _redacted(
     if isinstance(value, str):
         return redact(value)
     if not isinstance(value, _CONTAINERS):
-        if not (sets and _is_dataclass(value)):
+        dataclass = sets and _is_dataclass(value)
+        if dataclass is None:
+            return REDACTED
+        if not dataclass:
             return _number(value, redact)
     # Checked before a dataclass is entered too, so a chain of them is walked no deeper
     # than treaty writes (#691)
@@ -202,9 +205,15 @@ def _redacted(
 _CONTAINERS = (dict, list, tuple, set, frozenset)
 
 
-def _is_dataclass(value: object) -> bool:
-    """A dataclass instance, told by its type as the strict serializer tells it"""
-    return dataclasses.is_dataclass(type(value))
+def _is_dataclass(value: object) -> bool | None:
+    """A dataclass instance, told by its type as the strict serializer tells it. None when
+    the lookup raises: it runs the type's metaclass, user code, so the type can't be told
+    and the whole value is written as ``[REDACTED]``, as a dataclass whose field read
+    raises is, and the run goes on (#709)"""
+    try:
+        return dataclasses.is_dataclass(type(value))
+    except Exception:  # noqa: BLE001 - a metaclass's attribute lookup is user code
+        return None
 
 
 def _fields(value: object) -> dict[str, object] | None:

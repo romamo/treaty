@@ -543,9 +543,18 @@ class _Jsonable:
                 "treaty.External, which marks a top-level value of error.context only; "
                 "Out(external=True) or external=True marks data"
             )
-        container = isinstance(value, (list, tuple, dict)) or (
-            dataclasses.is_dataclass(value) and not isinstance(value, type)
-        )
+        try:
+            container = isinstance(value, (list, tuple, dict)) or (
+                dataclasses.is_dataclass(value) and not isinstance(value, type)
+            )
+        except Exception:  # noqa: BLE001 - a metaclass's attribute lookup is user code
+            # Its type can't be read, nor named: a placeholder in a context, as one whose
+            # __class__ read raises is (#651); refused in data (#709)
+            if self.context:
+                return UNPRINTABLE
+            raise SchemaError(
+                "cannot serialize a value whose class's attribute lookup raises"
+            ) from None
         if not container:
             raise SchemaError(
                 f"cannot serialize {type(value).__name__} to JSON; register it with "
