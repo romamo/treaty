@@ -10,6 +10,7 @@ from pathlib import Path
 
 from treaty import App, Ctx, Exit, NoArgs, ParseError
 from treaty._redact import redacted, scrub, scrub_fields
+from treaty._schema import MAX_OUTPUT_DEPTH
 
 WORD = "sk_live_abcdef"
 LEVELS = 5_000
@@ -137,6 +138,29 @@ def test_the_walks_cut_past_the_depth_limit_and_keep_what_is_within_it() -> None
     assert scrub_fields({"within": nested(31, WORD)}, redact) == {
         "within": nested(31, "[REDACTED]")
     }
+
+
+def test_the_uncut_scrub_stops_where_treaty_stops_writing() -> None:
+    """With ``cut`` off, scrub walks down to ``MAX_OUTPUT_DEPTH`` under the recursion
+    limit, and leaves the part below it, which treaty never writes, as it is (#690)"""
+    deep = nested(LEVELS, WORD)
+    walked = unrecursed(lambda: scrub("", deep, redact, cut=False))
+    below, left = deep, walked
+    for _ in range(MAX_OUTPUT_DEPTH):
+        assert isinstance(below, list) and isinstance(left, list) and left is not below
+        below, left = below[0], left[0]
+    assert left is below
+    fields = unrecursed(lambda: scrub_fields({"deep": deep}, redact, cut=False))
+    assert isinstance(fields, dict) and fields.keys() == {"deep"}
+    # Objects within the limit, the innermost at depth 399, are walked to the bottom
+    keyed: object = {"password": "plain", "note": WORD}
+    for _ in range(MAX_OUTPUT_DEPTH - 1):
+        keyed = {"k": keyed}
+    inner = unrecursed(lambda: scrub("", keyed, redact, cut=False))
+    for _ in range(MAX_OUTPUT_DEPTH - 1):
+        assert isinstance(inner, dict)
+        inner = inner["k"]
+    assert inner == {"password": "[REDACTED]", "note": "[REDACTED]"}
 
 
 def test_a_log_field_is_cut_where_json_safe_cuts_it_not_a_level_sooner() -> None:
