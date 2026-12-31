@@ -9,6 +9,7 @@ import json
 import subprocess
 import sys
 from collections import deque
+from collections.abc import Collection, Iterator
 from types import MappingProxyType
 
 from treaty._scalars import ScalarRegistry
@@ -104,3 +105,25 @@ def test_secret_leaves_keeps_text_binary_and_range_values_whole() -> None:
     assert secret_leaves(bytearray(b"abc"), scalars) == (["bytearray(b'abc')"], True)
     # A range's text is its bounds, not its items: never walked item by item
     assert secret_leaves(range(10**12), scalars) == (["range(0, 1000000000000)"], True)
+
+
+class _Unreadable(Collection[str]):
+    """A collection whose items can't be read: its __iter__ is user code that raises"""
+
+    def __len__(self) -> int:
+        return 1
+
+    def __iter__(self) -> Iterator[str]:
+        raise RuntimeError("no items")
+
+    def __contains__(self, item: object) -> bool:
+        return False
+
+    def __str__(self) -> str:
+        return "Unreadable(" + LEAF + ")"
+
+
+def test_secret_leaves_spells_a_collection_whose_items_raise_by_its_text() -> None:
+    # Reading the items is user code: its error is neither raised nor lets the value
+    # through, which is spelled by its text, as before #767
+    assert secret_leaves(_Unreadable(), ScalarRegistry()) == ([f"Unreadable({LEAF})"], True)

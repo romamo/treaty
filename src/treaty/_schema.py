@@ -23,7 +23,7 @@ import math
 import re
 import types
 import typing
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from decimal import Decimal
 from enum import Enum, Flag
 from pathlib import Path
@@ -478,10 +478,11 @@ def secret_leaves(value: object, scalars: ScalarRegistry) -> tuple[list[str], bo
     whole: its ``str``, ``repr`` and JSON form visit no more than ``MAX_NODES`` values and
     it holds no cycle. Each container is walked once, by id, with a stack, so containers
     shared many times over, ``x1 = [x0, x0]``, ..., ``x32 = [x31, x31]``, cost what they
-    hold, not the 2**32 values their text would (#665). A leaf is a str, an int or a float,
-    or any other value but a container, by its text; a registered scalar is walked into its
-    serialized form, and its fields when it is a dataclass, which its ``repr`` writes.
-    Booleans and None are no secret"""
+    hold, not the 2**32 values their text would (#665). A container is a mapping, a
+    dataclass, or any other collection but a str, bytes, bytearray, memoryview or range, so
+    a deque or a mappingproxy is walked too (#767). A leaf is any other value, by its text;
+    a registered scalar is walked into its serialized form, and its fields when it is a
+    dataclass, which its ``repr`` writes. Booleans and None are no secret"""
     over = MAX_NODES + 1
     sizes: dict[int, int] = {}
     """Per container, by id: the values its whole text visits, ``over`` past the budget"""
@@ -535,7 +536,27 @@ def _secret_parts(value: object, scalars: ScalarRegistry) -> list[object] | None
         return [*value.keys(), *value.values()]
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return [getattr(value, f.name) for f in dataclasses.fields(value)]
+    if isinstance(value, Mapping) or (
+        isinstance(value, Collection) and not isinstance(value, _WHOLE_COLLECTIONS)
+    ):
+        # A mappingproxy, a deque, a dict view: their text holds their items (#767)
+        return _items(value)
     return None
+
+
+_WHOLE_COLLECTIONS = (str, bytes, bytearray, memoryview, range)
+"""Collections spelled whole, as one leaf: their text is not their items'"""
+
+
+def _items(value: Collection[object]) -> list[object] | None:
+    """A mapping's keys and values, or a collection's items; None, a leaf spelled by its
+    text, when reading them raises"""
+    try:
+        if isinstance(value, Mapping):
+            return [*value.keys(), *value.values()]
+        return list(value)
+    except Exception:  # noqa: BLE001 - a collection's __iter__ or keys() is user code
+        return None
 
 
 def _leaf_text(value: object) -> str | None:
