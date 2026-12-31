@@ -386,7 +386,9 @@ def _path(value: PurePath, redact: Callable[[str], str], sets: bool) -> object:
     except Exception:  # noqa: BLE001 - a path subclass's __str__ and is_absolute are user code
         return REDACTED
     hidden = redact(text)
-    if hidden == text:
+    # Told by str's own comparison: a __str__ may return a str subclass that says it
+    # equals anything
+    if _kept(hidden, text):
         return value
     if sets and relative:
         return Path(hidden)

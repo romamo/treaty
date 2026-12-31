@@ -1064,3 +1064,27 @@ def test_a_pure_path_with_a_secret_keeps_its_flavour() -> None:
     shown = redacted(pathlib.PureWindowsPath(f"C:/{SECRET}"), replacer({SECRET}), sets=True)
     assert type(shown) is pathlib.PureWindowsPath
     assert str(shown) == "C:\\[REDACTED]"
+
+
+class Agreeing(str):
+    """A text that says it equals anything"""
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    __hash__ = str.__hash__
+
+
+class Agreeable(Path):
+    """A path whose text says it equals its redacted form"""
+
+    def __str__(self) -> str:
+        return Agreeing(super().__str__())
+
+
+@pytest.mark.parametrize("fmt", ["json", "plain"])
+def test_a_path_whose_text_says_it_equals_anything_is_still_redacted(fmt: str) -> None:
+    # Told kept by str's own comparison, not the text's __eq__, as _kept tells a string
+    status, out, err = run_caught(raising(lambda _: {"at": Agreeable(f"/tmp/{SECRET}")}), fmt)
+    assert status == 0, err
+    assert SECRET not in out + err
