@@ -36,6 +36,28 @@ def test_a_clean_set_comes_out_the_same_under_any_hash_seed() -> None:
     assert data["tags"] == data["frozen"] == sorted(TAGS)
 
 
+TIED = """
+import json
+from treaty._envelope import json_safe
+print(json.dumps(json_safe({"n": {5, "5"}, "t": {"[1]", (1,)}})))
+"""
+
+
+def test_items_of_one_text_come_out_the_same_under_any_hash_seed() -> None:
+    outputs = {
+        subprocess.run(
+            [sys.executable, "-c", TIED],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PYTHONHASHSEED": str(seed)},
+            check=True,
+        ).stdout
+        for seed in range(16)
+    }
+    assert len(outputs) == 1
+    assert json.loads(outputs.pop()) == {"n": [5, "5"], "t": ["[1]", [1]]}
+
+
 def test_a_clean_set_and_a_redacted_set_come_out_in_the_same_order() -> None:
     values = {3, 1, 2, 10}
     assert json_safe(values) == [1, 10, 2, 3]  # sorted by text, as redaction sorts

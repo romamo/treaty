@@ -132,10 +132,21 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
         if isinstance(value, (set, frozenset)):
             # A set has no order, and a string's hash follows the seed: sorted by text, as
             # redaction sorts a set it touched, it reads the same on every run (#607, D-11)
-            items.sort(key=printed)
+            items.sort(key=_set_order)
         return items
 
     return safe(value, 0, frozenset())
+
+
+_JSON_KINDS = (type(None), bool, int, float, str, list, dict)
+
+
+def _set_order(item: object) -> tuple[str, int]:
+    """Where a converted set item sorts: by its text, then by its JSON kind, so two items
+    of one text, such as ``5`` and ``"5"``, sort the same on every run too (#607). The
+    kind is read from ``type()``, never through the item's own ``__class__``"""
+    kind = next(i for i, k in enumerate(_JSON_KINDS) if issubclass(type(item), k))
+    return printed(item), kind
 
 
 def unique(key: str, taken: Collection[object]) -> str:
