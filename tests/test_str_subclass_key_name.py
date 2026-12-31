@@ -145,6 +145,74 @@ def test_ordinary_context_keys_print_as_before_on_both_stderr_paths() -> None:
     }
 
 
+def raising_app(raise_it: str, context: dict[object, object]) -> App:
+    app = App("probe", version="1.0.0")
+
+    @app.command("get", description="Get", danger_level="safe", exit_codes=())
+    def get(args: NoArgs, ctx: Ctx) -> dict[str, bool]:
+        if raise_it == "ParseError":
+            raise ParseError("bad", context=context)
+        raise Exit.ARG_ERROR("bad", context=context)
+
+    return app
+
+
+def _raised(raise_it: str, context: dict[object, object], fmt: str) -> tuple[str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    raising_app(raise_it, context).run(
+        ["get", "--format", fmt],
+        stdin=io.StringIO(),
+        stdout=out,
+        stderr=err,
+        env={},
+        isatty=False,
+    )
+    return out.getvalue(), err.getvalue()
+
+
+# A ParseError's context is made JSON before it is written: its keys are judged by both
+# texts first, at the top and nested, and printed as before (#724)
+RAISED_PLAIN_LINES = [
+    ({Disguised("password"): WORD}, "  x: [REDACTED]\n"),
+    ({"n": {Disguised("password"): WORD}}, '  n: {"x": "[REDACTED]"}\n'),
+    ({Unprintable("password"): WORD}, "  [UNPRINTABLE]: [REDACTED]\n"),
+    ({"n": {Unprintable("password"): WORD}}, '  n: {"[UNPRINTABLE]": "[REDACTED]"}\n'),
+    ({Named("label"): WORD}, "  password: [REDACTED]\n"),
+]
+
+RAISED_NDJSON_CONTEXTS = [
+    ({Disguised("password"): WORD}, {"x": "[REDACTED]"}),
+    ({"n": {Disguised("password"): WORD}}, {"n": {"x": "[REDACTED]"}}),
+    ({Unprintable("password"): WORD}, {"[UNPRINTABLE]": "[REDACTED]"}),
+    ({"n": {Unprintable("password"): WORD}}, {"n": {"[UNPRINTABLE]": "[REDACTED]"}}),
+    ({Named("label"): WORD}, {"password": "[REDACTED]"}),
+]
+
+
+def test_a_parse_error_context_key_secret_by_either_text_is_redacted_on_plain_lines() -> None:
+    for raise_it in ("ParseError", "ARG_ERROR"):
+        for context, line in RAISED_PLAIN_LINES:
+            _, err = _raised(raise_it, context, "plain")
+            assert WORD not in err, (raise_it, context)
+            assert line in err, (raise_it, context)
+
+
+def test_a_parse_error_context_key_secret_by_either_text_is_redacted_on_the_ndjson_line() -> None:
+    for raise_it in ("ParseError", "ARG_ERROR"):
+        for context, expected in RAISED_NDJSON_CONTEXTS:
+            _, err = _raised(raise_it, context, "ndjson")
+            assert WORD not in err, (raise_it, context)
+            assert json.loads(err)["error"]["context"] == expected, (raise_it, context)
+
+
+def test_a_parse_error_context_in_the_envelope_keeps_its_keys_and_values() -> None:
+    # stdout is not redacted by name (REQ-F-034): the envelope writes what it wrote before
+    for raise_it in ("ParseError", "ARG_ERROR"):
+        out, _ = _raised(raise_it, {Disguised("password"): WORD, "n": {Disguised("k"): 1}}, "json")
+        envelope: Any = json.loads(out)
+        assert envelope["error"]["context"] == {"x": WORD, "n": {"x": 1}}, raise_it
+
+
 class Refusing:
     def __call__(self, cmd: str, payload: Mapping[str, object]) -> object:
         raise ParseError("bad", context={Disguised("password"): WORD, "n": {Disguised("token"): 1}})
