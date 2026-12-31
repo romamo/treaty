@@ -1019,7 +1019,7 @@ def register_audit_log(app: App) -> None:
             if since is not None and ((when := entry_time(entry)) is None or when < since):
                 continue
             # Redacted again: a line may predate the declaration that made a field secret.
-            # An entry is this command's data, written whole, never cut (#584)
+            # An entry is this command's data, written whole, never cut (#584, #598)
             cleaned = scrub("", entry, cut=False)
             assert isinstance(cleaned, dict)
             kept.append(cleaned)

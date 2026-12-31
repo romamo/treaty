@@ -15,7 +15,15 @@ import threading
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from typing import cast
 
-from ._envelope import _MAX_DEPTH, UNPRINTABLE, printed, strip_7bit_escapes, strip_escapes
+from ._envelope import (
+    _MAX_DEPTH,
+    CUT,
+    UNPRINTABLE,
+    NodeBudget,
+    printed,
+    strip_7bit_escapes,
+    strip_escapes,
+)
 
 REDACTED = "[REDACTED]"
 MIN_REDACTED = 4
@@ -93,10 +101,9 @@ NAME_CONTEXT = frozenset(
 
 
 CYCLE = "[CYCLE]"
-"""A container met again inside itself, where a walk cuts the cycle (#580)"""
-CUT = "..."
-"""What a walk writes past ``json_safe``'s depth limit in place of the rest, as it does
-(#584): a value is never read deeper than the envelope shows it"""
+"""A container met again inside itself, where a walk cuts the cycle (#580). Past
+``json_safe``'s depth limit (#584) or a walk's node budget (#598), a walk writes ``CUT``
+in place of the rest: a value is never read deeper than the envelope shows it"""
 
 
 def _entered(value: object, path: frozenset[int]) -> frozenset[int] | None:
@@ -113,18 +120,32 @@ def redacted(
 ) -> object:
     """A JSON value with the run's secret values replaced: in every string, and a number
     equal to a numeric secret (#258), mapping keys included (#262). A container that holds
-    itself becomes ``[CYCLE]`` where it comes back (#580), and what lies deeper than
-    ``json_safe``'s limit becomes ``...`` (#584), unless ``cut`` is off: a command's
+    itself becomes ``[CYCLE]`` where it comes back (#580). What lies deeper than
+    ``json_safe``'s limit becomes ``...`` (#584), and so does the rest past ``MAX_NODES``
+    values, never a value left unredacted (#598), unless ``cut`` is off: a command's
     ``data``, which ``json_safe`` never cuts, is written whole. With ``sets``, a set holding a
     secret stays a set of its type where it can, for a value not yet serialized: the strict
     serializer refuses it, or a registered scalar takes it, as it would a clean one (#641)"""
-    return _redacted(value, redact, frozenset(), cut, sets)
+    return _redacted(value, redact, frozenset(), cut, sets, _budget(cut))
+
+
+def _budget(cut: bool) -> NodeBudget:
+    """A new walk's node budget. With ``cut`` off, for a command's data (the
+    ``exec_fallback`` result, the entries ``audit-log`` reads back), one no walk spends:
+    data is never cut, only an error's context and the diagnostics beside it"""
+    return NodeBudget() if cut else NodeBudget.unbounded()
 
 
 def _redacted(
-    value: object, redact: Callable[[str], str], path: frozenset[int], cut: bool, sets: bool
+    value: object,
+    redact: Callable[[str], str],
+    path: frozenset[int],
+    cut: bool,
+    sets: bool,
+    budget: NodeBudget,
 ) -> object:
-    if cut and len(path) > _MAX_DEPTH:  # one id per container above, so its size is the depth
+    # one id per container above, so the path's size is the depth
+    if (cut and len(path) > _MAX_DEPTH) or budget.spent():
         return CUT
     if isinstance(value, str):
         return redact(value)
@@ -135,13 +156,14 @@ def _redacted(
         return CYCLE
     if isinstance(value, dict):
         return _keyed(
-            ((k, _redacted(v, redact, inner, cut, sets)) for k, v in value.items()), redact
+            ((k, _redacted(v, redact, inner, cut, sets, budget)) for k, v in value.items()),
+            redact,
         )
     if isinstance(value, list):
-        return [_redacted(v, redact, inner, cut, sets) for v in value]
+        return [_redacted(v, redact, inner, cut, sets, budget) for v in value]
     if isinstance(value, (set, frozenset)):
         items = list(value)
-        new = [_redacted(v, redact, inner, cut, sets) for v in items]
+        new = [_redacted(v, redact, inner, cut, sets, budget) for v in items]
         kept = _kept_set(value, new) if sets and not _kept(new, items) else None
         return _set(value, items, new) if kept is None else kept
     old = _items(value)
@@ -149,7 +171,7 @@ def _redacted(
         return REDACTED
     if _field_names(value):  # rebuilt by _make in storage order, as _scrub reads it (#602)
         old = list(tuple.__iter__(value))
-    return _tuple(value, old, [_redacted(v, redact, inner, cut, sets) for v in old])
+    return _tuple(value, old, [_redacted(v, redact, inner, cut, sets, budget) for v in old])
 
 
 _CONTAINERS = (dict, list, tuple, set, frozenset)
@@ -323,18 +345,26 @@ def scrub(
     """A JSON value on its way to a log or stderr: ``[REDACTED]`` under a secret name at
     any depth, and ``redact`` applied to every other string and number. The single entry point the
     audit log (REQ-O-030) must call. A container that holds itself becomes ``[CYCLE]``
-    where it comes back (#580), and what lies deeper than ``json_safe``'s limit becomes
-    ``...`` (#584), unless ``cut`` is off: a command's ``data`` is written whole"""
-    return _scrub(key, value, redact, frozenset(), cut)
+    where it comes back (#580). What lies deeper than ``json_safe``'s limit becomes ``...``
+    (#584), and so does the rest past ``MAX_NODES`` values (#598), unless ``cut`` is off: a
+    command's ``data`` is written whole"""
+    return _scrub(key, value, redact, frozenset(), cut, _budget(cut))
 
 
 def _scrub(
-    key: str, value: object, redact: Callable[[str], str], path: frozenset[int], cut: bool
+    key: str,
+    value: object,
+    redact: Callable[[str], str],
+    path: frozenset[int],
+    cut: bool,
+    budget: NodeBudget,
 ) -> object:
     if cut and len(path) > _MAX_DEPTH:  # one id per container above, so its size is the depth
         return CUT
     if secret_name(key):
         return REDACTED
+    if budget.spent():
+        return CUT
     if isinstance(value, str):
         return redact(value)
     if not isinstance(value, _CONTAINERS):
@@ -343,12 +373,12 @@ def _scrub(
     if inner is None:
         return CYCLE
     if isinstance(value, dict):
-        return _scrub_fields(value, redact, inner, cut)
+        return _scrub_fields(value, redact, inner, cut, budget)
     if isinstance(value, list):
-        return [_scrub("", v, redact, inner, cut) for v in value]
+        return [_scrub("", v, redact, inner, cut, budget) for v in value]
     if isinstance(value, (set, frozenset)):
         items = list(value)
-        return _set(value, items, [_scrub("", v, redact, inner, cut) for v in items])
+        return _set(value, items, [_scrub("", v, redact, inner, cut, budget) for v in items])
     # its shape stays, as redacted's does (#562, #568); a namedtuple's items are read under
     # their field names, as a mapping's values are under their keys (#574)
     old = _items(value)
@@ -361,7 +391,7 @@ def _scrub(
         value,
         old,
         [
-            _scrub(names[i] if i < len(names) else "", v, redact, inner, cut)
+            _scrub(names[i] if i < len(names) else "", v, redact, inner, cut, budget)
             for i, v in enumerate(old)
         ],
     )
@@ -394,9 +424,10 @@ def scrub_fields(
 ) -> dict[str, object]:
     """Each field scrubbed under its own name, the names redacted too (#262): a log
     record's fields, an error's context, an audit entry's arguments. Past ``json_safe``'s
-    limit, a field at depth 1, the rest is ``...`` unless ``cut`` is off: fields
-    ``json_safe`` already cut from their own roots are not cut again (#584)"""
-    return _scrub_fields(fields, redact, frozenset({id(fields)}), cut)
+    limit, a field at depth 1, the rest is ``...``, and so is the rest past ``MAX_NODES``
+    values (#598), unless ``cut`` is off: fields ``json_safe`` already cut from their own
+    roots, each within its own budget, are not cut again (#584)"""
+    return _scrub_fields(fields, redact, frozenset({id(fields)}), cut, _budget(cut))
 
 
 def _scrub_fields(
@@ -404,8 +435,9 @@ def _scrub_fields(
     redact: Callable[[str], str],
     path: frozenset[int],
     cut: bool,
+    budget: NodeBudget,
 ) -> dict[str, object]:
-    entries = ((k, _scrub(_name(k), v, redact, path, cut)) for k, v in fields.items())
+    entries = ((k, _scrub(_name(k), v, redact, path, cut, budget)) for k, v in fields.items())
     return cast(dict[str, object], _keyed(entries, redact))
 
 

@@ -116,6 +116,7 @@ from ._envelope import (
     Envelope,
     ErrorDetail,
     Meta,
+    NodeBudget,
     Redirect,
     RedirectReason,
     WarningDetail,
@@ -7410,7 +7411,11 @@ class _Run:
                 k: v.value if k in outside and isinstance(v, External) else v
                 for k, v in exc.context.items()
             }
-            jsonable = to_jsonable(plain, self.app.scalars, base=self.cwd, context=True)
+            # Budgeted as redacted is, so a context of shared containers is not expanded
+            # without end before redacted can cut it (#598)
+            jsonable = to_jsonable(
+                plain, self.app.scalars, base=self.cwd, context=True, budget=NodeBudget()
+            )
             context = redacted(jsonable, redact)
         except SchemaError as err:
             message = f"Command {command.path} raised {exc.name} with {err}"

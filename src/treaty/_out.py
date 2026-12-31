@@ -23,7 +23,6 @@ from typing import Any
 
 from ._adapters import OutputAdapters, branch, untyped
 from ._errors import RegistrationError, SchemaError
-from ._redact import _entered
 from ._refs import EMPTY_DEFS, defs_of, deref
 from ._types import (
     is_dataclass_type,
@@ -141,13 +140,16 @@ concurrent, so a context variable, not a global"""
 def holds_external(value: object) -> bool:
     """``value`` is, or holds at any depth a JSON walk reaches, a ``treaty.External``:
     where nothing masks and tags it, its text would reach the agent as ``External(...)``.
-    A container met again inside itself is not walked again (#595). A mapping's keys
-    count too: a JSON walk writes each key as its text (#611). An Enum member counts by
-    its value and any other object by its text, as ``json_safe`` writes them (#644, #645)"""
-    return _holds_external(value, 0, frozenset())
+    A container is walked again only when met nearer the top than before, where more of
+    it is in reach of the depth limit, so a cycle (#595) or a container shared many times
+    over is walked once per depth at most, and an External in reach is still found (#598).
+    A mapping's keys count too: a JSON walk writes each key as its text (#611). An Enum
+    member counts by its value and any other object by its text, as ``json_safe`` writes
+    them (#644, #645)"""
+    return _holds_external(value, 0, {})
 
 
-def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
+def _holds_external(value: object, depth: int, walked: dict[int, tuple[object, int]]) -> bool:
     items: Iterable[object]
     try:
         if isinstance(value, External):
@@ -156,7 +158,7 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
             return False
         if value is None or isinstance(value, bool) or type(value) in (str, int, float):
             return False
-        if isinstance(value, Enum) and _holds_external(value.value, depth + 1, path):
+        if isinstance(value, Enum) and _holds_external(value.value, depth + 1, walked):
             # json_safe writes a member's value (#644)
             return True
         if isinstance(value, (str, int, float, Enum)):
@@ -180,10 +182,12 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
     except Exception:  # noqa: BLE001 - isinstance reads a value's __class__, which is user code
         # Nothing proves it holds no External, so it counts as holding one (#642)
         return True
-    # A container met again inside itself is not walked again (#595)
-    inner = _entered(value, path)
-    if inner is None:
+    # A container met again inside itself (#595), or met before as near the top (#598), is
+    # not walked again. It is kept with its depth, so its id is not reused while the walk lasts
+    seen = walked.get(id(value))
+    if seen is not None and seen[1] <= depth:
         return False
+    walked[id(value)] = (value, depth)
     if isinstance(value, Mapping) and any(_text_holds_external(k) for k in value):
         return True
     written = isinstance(value, (set, frozenset)) or not isinstance(value, (dict, list, tuple))
@@ -191,7 +195,7 @@ def _holds_external(value: object, depth: int, path: frozenset[int]) -> bool:
         # A stderr line writes a set, or a mapping that is no dict, as str(...), each item
         # by its repr, not its text
         return True
-    return any(_holds_external(v, depth + 1, inner) for v in items)
+    return any(_holds_external(v, depth + 1, walked) for v in items)
 
 
 _MAX_WALKED = 10_000

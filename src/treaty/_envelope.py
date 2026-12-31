@@ -6,6 +6,7 @@ import dataclasses
 import json
 import math
 import re
+import sys
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
@@ -17,6 +18,33 @@ from ._exit import RetryStrategy
 
 # Deeper than this, echoed input is cut: an agent needs the shape, not 1,000 brackets
 _MAX_DEPTH = 32
+MAX_NODES = 10_000
+"""The values one walk of an error context visits before it writes the rest as ``CUT``,
+each container counted as one value as each item in it is. Containers shared many times
+over hold no cycle, yet a chain ``x1 = [x0, x0]``, ..., ``x31 = [x30, x30]`` reaches
+``x0`` 2**32 times (#598)"""
+CUT = "..."
+"""What a walk writes past its depth limit or its node budget"""
+
+
+@dataclass(slots=True)
+class NodeBudget:
+    """One walk's count of the values it may still visit; a new one for each walk, so
+    two walks on two threads never share it"""
+
+    left: int = MAX_NODES
+
+    @classmethod
+    def unbounded(cls) -> NodeBudget:
+        """A budget no walk spends: a command's data is never cut, only an error's
+        context and the diagnostics beside it"""
+        return cls(sys.maxsize)
+
+    def spent(self) -> bool:
+        """Take one value from the budget: True once there was none left to take"""
+        self.left -= 1
+        return self.left < 0
+
 
 UNPRINTABLE = "[UNPRINTABLE]"
 """What an object whose ``__str__`` raises is written as (#585)"""
@@ -49,12 +77,15 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
     ``[UNPRINTABLE]`` when their ``__str__`` raises. A mapping key whose text an earlier
     key took, such as ``"1"`` after ``1`` or a second ``[UNPRINTABLE]``, is suffixed
     ``#2``, ``#3``, and so on, as the redaction walk's are (#589).
-    A container met again inside itself becomes ``[CYCLE]`` there (#583). With
-    ``keep_keys``, a mapping key json.dumps spells itself (``True``, ``None``, ``1.5``)
-    stays as it is, so a terminal still prints it as JSON spells it (#606)"""
+    A container met again inside itself becomes ``[CYCLE]`` there (#583), and past
+    ``MAX_NODES`` values the rest is ``...`` (#598). With ``keep_keys``, a mapping key
+    json.dumps spells itself (``True``, ``None``, ``1.5``) stays as it is, so a terminal
+    still prints it as JSON spells it (#606)"""
     # Imported here, not at the top: _redact imports this module, so a top-level import
     # would be circular. The cycle marker and the path step are #581's, not a second copy
     from ._redact import CYCLE, _entered
+
+    budget = NodeBudget()
 
     def key(k: object) -> object:
         if not class_reads(k):
@@ -68,8 +99,8 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
         return printed(k)
 
     def safe(value: object, depth: int, path: frozenset[int]) -> object:
-        if depth > _MAX_DEPTH:
-            return "..."
+        if depth > _MAX_DEPTH or budget.spent():
+            return CUT
         if not class_reads(value):
             return UNPRINTABLE
         if value is None or isinstance(value, (bool, str)):
