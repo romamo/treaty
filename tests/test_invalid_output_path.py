@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from treaty import App, Batch, Ctx, Flag, NoArgs, SchemaError
+from treaty import App, Batch, Ctx, Exit, Flag, NoArgs, SchemaError
 from treaty import Item as BatchItem
 from treaty._schema import ScalarRegistry, to_jsonable, value_path
 
@@ -194,6 +194,50 @@ def test_a_key_that_is_a_secret_value_is_redacted(fmt: str) -> None:
         code = app.run(argv, stdin=io.StringIO(), stdout=out, stderr=err, env={"K": "s3cr3t-42"})
         shown = out.getvalue() + err.getvalue()
         assert code == 1 and "INVALID_OUTPUT" in shown and "s3cr3t" not in shown
+
+
+def test_an_exits_data_refused_as_invalid_exit_names_its_path() -> None:
+    # #776: as a returned value's refusal does
+    app = App("taxctl", version="1.0.0")
+
+    @app.command("get", description="Get", danger_level="safe", exit_codes=("NOT_FOUND",))
+    def get(args: NoArgs, ctx: Ctx) -> dict[str, object]:
+        raise Exit.NOT_FOUND("missing", data={"v": [1, float("nan")]})
+
+    code, envelopes = run(app, ["get"])
+    error = envelopes[-1]["error"]
+    assert code == 1 and isinstance(error, dict) and error["code"] == "INVALID_EXIT"
+    assert error["context"] == {"command": "get", "path": "v[1]"}
+
+
+def test_an_exits_context_refused_as_invalid_exit_names_no_data_path() -> None:
+    app = App("taxctl", version="1.0.0")
+
+    @app.command("get", description="Get", danger_level="safe", exit_codes=("NOT_FOUND",))
+    def get(args: NoArgs, ctx: Ctx) -> dict[str, object]:
+        raise Exit.NOT_FOUND("missing", data={"ok": 1}, context={"v": [1, float("nan")]})
+
+    code, envelopes = run(app, ["get"])
+    error = envelopes[-1]["error"]
+    assert code == 1 and isinstance(error, dict) and error["code"] == "INVALID_EXIT"
+    assert error["context"] == {"command": "get"}
+
+
+def test_an_exits_data_key_that_is_a_secret_value_is_redacted_in_its_path() -> None:
+    app = App("taxctl", version="1.0.0")
+
+    @app.command("login", description="Login", danger_level="safe", exit_codes=("NOT_FOUND",))
+    def login(args: SecretLogin, ctx: Ctx) -> dict[str, object]:
+        raise Exit.NOT_FOUND("missing", data={"rows": {args.token: float("inf")}})
+
+    out = io.StringIO()
+    argv = ["login", "--token-from-env", "K"]
+    code = app.run(
+        argv, stdin=io.StringIO(), stdout=out, stderr=io.StringIO(), env={"K": "s3cr3t-42"}
+    )
+    error = json.loads(out.getvalue())["error"]
+    assert code == 1 and error["code"] == "INVALID_EXIT" and "s3cr3t" not in out.getvalue()
+    assert error["context"] == {"command": "login", "path": "rows.[REDACTED]"}
 
 
 def test_an_exec_fallback_key_that_is_a_secret_value_is_redacted() -> None:
