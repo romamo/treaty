@@ -452,6 +452,10 @@ data. Keys are sorted and values masked and redacted as in the envelope, and `--
 applies. The status goes elsewhere: the exit code, and on stderr one JSON line each for
 the error (`{"error": {...}}`, credential-named context `[REDACTED]`), every warning
 (a `WarningDetail` object, its credential-named context `[REDACTED]` too), a cut page (`{"pagination": {...}}`), and `ctx.log` lines.
+A dataclass in such a context, written as its `repr`, has each credential-named field
+`[REDACTED]` at any depth on those lines (`Box(name='b', password='[REDACTED]')`), as it
+has on an error's lines at a terminal, or is `[REDACTED]` whole when its class writes its
+own `__repr__` or `__str__`; the envelope on stdout keeps its text.
 `--max-output` caps what a buffered answer writes: whole records only, stopping before
 the first that would pass the cap, so a first record larger than the cap leaves stdout
 empty. A stream is capped record by record, as `jsonl` caps each envelope: a record over
