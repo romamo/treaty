@@ -123,9 +123,11 @@ def redacted(
     itself becomes ``[CYCLE]`` where it comes back (#580). What lies deeper than
     ``json_safe``'s limit becomes ``...`` (#584), and so does the rest past ``MAX_NODES``
     values, never a value left unredacted (#598), unless ``cut`` is off: a command's
-    ``data``, which ``json_safe`` never cuts, is written whole. With ``sets``, a set holding a
-    secret stays a set of its type where it can, for a value not yet serialized: the strict
-    serializer refuses it, or a registered scalar takes it, as it would a clean one (#641)"""
+    ``data``, which ``json_safe`` never cuts, is written whole, and walked down to
+    ``MAX_OUTPUT_DEPTH``, below which treaty writes nothing (#691). With ``sets``, a set
+    holding a secret stays a set of its type where it can, for a value not yet serialized:
+    the strict serializer refuses it, or a registered scalar takes it, as it would a clean
+    one (#641)"""
     return _redacted(value, redact, frozenset(), cut, sets, _budget(cut))
 
 
@@ -151,14 +153,16 @@ def _redacted(
         return redact(value)
     if not isinstance(value, _CONTAINERS):
         return _number(value, redact)
+    if not cut and len(path) >= _output_depth():
+        return _unwritten(value)
     inner = _entered(value, path)
     if inner is None:
         return CYCLE
     if isinstance(value, dict):
-        return _keyed(
-            ((k, _redacted(v, redact, inner, cut, sets, budget)) for k, v in value.items()),
-            redact,
-        )
+        # A list, not a generator: one frame per level, so a value as deep as treaty
+        # writes is walked under the recursion limit
+        entries = [(k, _redacted(v, redact, inner, cut, sets, budget)) for k, v in value.items()]
+        return _keyed(entries, redact)
     if isinstance(value, list):
         return [_redacted(v, redact, inner, cut, sets, budget) for v in value]
     if isinstance(value, (set, frozenset)):

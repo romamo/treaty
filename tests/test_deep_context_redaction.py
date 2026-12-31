@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from treaty import App, Ctx, Exit, NoArgs, ParseError
+from treaty import App, CliExit, Ctx, Exit, NoArgs, ParseError
 from treaty._redact import redacted, scrub, scrub_fields
 from treaty._schema import MAX_OUTPUT_DEPTH
 
@@ -119,6 +119,85 @@ def test_a_deep_exits_data_from_a_record_with_a_secret_is_written_whole() -> Non
         isatty=False,
     )
     assert json.loads(out.getvalue())["data"] == {"tree": nested(40, "leaf")}
+
+
+@dataclass(frozen=True, slots=True)
+class TooDeep:
+    """A record refusing with data nested past what treaty writes"""
+
+    user: str
+    api_token: str
+
+    def __post_init__(self) -> None:
+        raise Exit.CONFLICT("x", code="REVOKED", data={"tree": nested(LEVELS, self.api_token)})
+
+
+def too_deep_app() -> App:
+    app = App("bean", version="1.0.0")
+
+    @app.command("count", description="Count", danger_level="safe",
+                 exit_codes=("CONFLICT",), stdin_records=TooDeep)  # fmt: skip
+    def count(args: NoArgs, ctx: Ctx) -> dict[str, int]:
+        return {"count": sum(1 for _ in ctx.stdin_records)}
+
+    @app.command("echo", description="Echo", danger_level="safe",
+                 exit_codes=(), stdin_records=TooDeep)  # fmt: skip
+    def echo(args: NoArgs, ctx: Ctx) -> dict[str, object]:
+        try:
+            list(ctx.stdin_records)
+        except CliExit as exc:
+            assert isinstance(exc.data, dict)
+            return exc.data
+        return {}
+
+    return app
+
+
+def run_too_deep(name: str) -> tuple[str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    unrecursed(
+        lambda: too_deep_app().run(
+            [name],
+            stdin=io.StringIO(json.dumps({"user": "ann", "api_token": WORD}) + "\n"),
+            stdout=out,
+            stderr=err,
+            env={},
+            isatty=False,
+        )
+    )
+    return out.getvalue(), err.getvalue()
+
+
+def test_a_records_exit_data_too_deep_to_write_is_refused_not_a_crash() -> None:
+    """Redacting it stops where treaty stops writing; serializing it refuses it (#691)"""
+    for name, code in (("count", "INVALID_EXIT"), ("echo", "INVALID_OUTPUT")):
+        stdout, stderr = run_too_deep(name)
+        written = stdout + stderr
+        assert WORD not in written and "HANDLER_CRASHED" not in written, name
+        envelope = json.loads(stdout.splitlines()[-1])
+        assert envelope["error"]["code"] == code, (name, envelope["error"])
+        assert "nested more than" in envelope["error"]["message"], name
+
+
+def test_the_uncut_redaction_stops_where_treaty_stops_writing() -> None:
+    """With ``cut`` off, redacted walks down to 400 levels, the most treaty writes, under
+    the recursion limit, and leaves the part below it as it is (#691)"""
+    deep = nested(LEVELS, WORD)
+    walked = unrecursed(lambda: redacted(deep, redact, cut=False))
+    below, left = deep, walked
+    for _ in range(400):
+        assert isinstance(below, list) and isinstance(left, list) and left is not below
+        below, left = below[0], left[0]
+    assert left is below
+    # Objects within the limit, the innermost at depth 399, are walked to the bottom
+    keyed: object = {"note": WORD}
+    for _ in range(399):
+        keyed = {"k": keyed}
+    inner = unrecursed(lambda: redacted(keyed, redact, cut=False))
+    for _ in range(399):
+        assert isinstance(inner, dict)
+        inner = inner["k"]
+    assert inner == {"note": "[REDACTED]"}
 
 
 def cuts(walk: Callable[[object], object]) -> None:
