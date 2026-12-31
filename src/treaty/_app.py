@@ -4240,6 +4240,21 @@ def _judged_context(error: ErrorDetail) -> dict[object, object]:
     }
 
 
+def _judged_warning(warning: WarningDetail) -> dict[str, object]:
+    """A warning as its ``--format ndjson`` line on stderr writes it: its context masked
+    by key name at any depth, as an error's context is on that log layer (REQ-F-034,
+    #723). treaty's own warnings put no names under a credential-named key, so none is
+    exempt, as ``NAME_CONTEXT``'s fields are for errors. The envelope's ``warnings`` on
+    stdout keep their values: stdout is not redacted by name"""
+    reported = warning.to_json()
+    context = reported.get("context")
+    if isinstance(context, dict):
+        reported["context"] = {
+            key: scrub(_context_name(key), value) for key, value in context.items()
+        }
+    return reported
+
+
 def _ready(envelope: Envelope) -> Callable[[], Envelope]:
     return lambda: envelope
 
@@ -8288,7 +8303,7 @@ class _Run:
                     fresh.append(warning)
                     self.ndjson_shown[key] += 1
         for warning in fresh:
-            line = json.dumps(warning.to_json(), separators=(",", ":"))
+            line = json.dumps(_judged_warning(warning), separators=(",", ":"))
             self.err.write(line + "\n", Level.WARN)
 
     def _warning_lines(self, envelope: Envelope) -> None:
