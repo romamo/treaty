@@ -5683,6 +5683,23 @@ class _Run:
                 return self._untext_parse_error("message", each.message, **kw)
             if each.suggestion is not None and not isinstance(each.suggestion, str):
                 return self._untext_parse_error("suggestion", each.suggestion, **kw)
+            # An errors entry that is not a ParseError, a code that is not text, and an
+            # item's own errors, which its envelope entry has no place for (#687)
+            if each._unreadable:
+                kind = type(each._unreadable[0]).__qualname__
+                return self._malformed_parse_error(
+                    f"errors hold a {kind} rather than a ParseError; errors entries are "
+                    "ParseErrors",
+                    **kw,
+                )
+            if each.code is not None and not isinstance(each.code, str):
+                return self._untext_parse_error("code", each.code, **kw)
+            if each is not exc and each.errors:
+                return self._malformed_parse_error(
+                    "errors entry carries errors of its own; list every error in the "
+                    "top-level errors",
+                    **kw,
+                )
         rebase_suggestions(exc, self.cwd)
         entry = self.app.exits.framework(FrameworkCode.ARG_ERROR)
         message, context, suggestion = exc.message, exc.context, exc.suggestion
@@ -5716,8 +5733,15 @@ class _Run:
         )
 
     def _untext_parse_error(self, part: str, value: object, **kw: Any) -> Envelope:
-        """Exit 1: a phase 1 ``ParseError`` from user code whose message or suggestion,
-        ``part``, is not text. The handler never ran, so the phase is still
+        """Exit 1: a phase 1 ``ParseError`` from user code whose message, suggestion or
+        code, ``part``, is not text"""
+        return self._malformed_parse_error(
+            f"{part} is not text but {type(value).__qualname__}; {part}s are text", **kw
+        )
+
+    def _malformed_parse_error(self, whose: str, **kw: Any) -> Envelope:
+        """Exit 1 ``INVALID_EXIT``: a phase 1 ``ParseError`` from user code is malformed,
+        ``whose`` saying how. The handler never ran, so the phase is still
         ``validation``."""
         entry = self.app.exits.framework(FrameworkCode.GENERAL_ERROR)
         if self.current is not None:
@@ -5729,8 +5753,7 @@ class _Run:
             entry.code.value,
             error=ErrorDetail(
                 code="INVALID_EXIT",
-                message=f"{where}raised a ParseError whose {part} is not text but "
-                f"{type(value).__qualname__}; {part}s are text",
+                message=f"{where}raised a ParseError whose {whose}",
                 retryable=False,
                 context={} if path is None else {"command": path},
                 phase="validation",
