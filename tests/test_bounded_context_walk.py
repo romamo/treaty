@@ -230,6 +230,56 @@ def test_the_check_past_the_budget_visits_a_shared_chain_once() -> None:
     assert '"..."' in shown
 
 
+FRESH = """
+import io, json, sys
+from dataclasses import dataclass, field
+from treaty import App, Ctx, Exit
+
+@dataclass
+class Node:
+    child: object = field(init=False)
+
+Node.child = property(lambda self: Node())  # a fresh Node on every read, without end
+
+@dataclass
+class Wide:
+    level: int
+    left: object = field(init=False)
+    right: object = field(init=False)
+
+# 2**31 fresh Wides, 30 deep: within the depth limit, past any count
+Wide.left = property(lambda self: Wide(self.level + 1) if self.level < 30 else None)
+Wide.right = property(lambda self: Wide(self.level + 1) if self.level < 30 else None)
+
+@dataclass(frozen=True, slots=True)
+class NoArgs:
+    pass
+
+app = App("probe", version="1.0.0")
+
+@app.command("find", description="Find", danger_level="safe", exit_codes=("NOT_FOUND",))
+def find(args: NoArgs, ctx: Ctx) -> dict[str, bool]:
+    late = {"deep": Node(), "wide": Wide(0)}[sys.argv[1]]
+    raise Exit.NOT_FOUND("bad", context={"flat": [*range(12_000), late]})
+
+out = io.StringIO()
+code = app.run(["find"], stdin=io.StringIO(), stdout=out, stderr=io.StringIO(), isatty=False)
+print(json.dumps([code, out.getvalue()]))
+"""
+
+
+def test_the_check_past_the_budget_ends_on_a_field_made_fresh_on_each_read() -> None:
+    # Each read makes a new dataclass, so checking each once by id never ends the walk:
+    # past the depth limit or the count nothing proves the cut part holds no External,
+    # and the exit is refused rather than hanging with no envelope
+    for late in ("deep", "wide"):
+        code, out = json.loads(_run(FRESH, late))
+        error = json.loads(out)["error"]
+        assert error["code"] == "INVALID_EXIT", late
+        assert "treaty.External" in str(error["message"])
+        assert code != 5
+
+
 def test_the_check_past_the_budget_skips_a_value_whose_type_cannot_be_read() -> None:
     class Unreadable:
         def __getattribute__(self, name: str) -> object:
