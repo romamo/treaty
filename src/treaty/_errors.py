@@ -50,7 +50,14 @@ class ParseError(Exception):
         """``error.code`` when this is the only error; ``ARG_ERROR`` when None"""
         self.context: dict[str, object] = dict(context or {})
         self.suggestion = suggestion
-        self.errors: tuple[ParseError, ...] = tuple(errors)
+        given = tuple(errors)
+        self._unreadable: tuple[object, ...] = tuple(
+            e for e in given if not isinstance(e, ParseError)
+        )
+        """The entries of ``errors=`` user code passed that are not ``ParseError``s, which
+        the run refuses with ``INVALID_EXIT`` (#687). While there are any, ``errors`` is
+        empty, so the parser collects this error whole instead of reading them"""
+        self.errors: tuple[ParseError, ...] = () if self._unreadable else given
 
     @classmethod
     def combine(cls, errors: Sequence[ParseError]) -> ParseError:
@@ -134,6 +141,7 @@ class ArgsRefused(ParseError):
             errors=error.errors,
             code=error.code,
         )
+        self._unreadable = error._unreadable
         self.values = dict(values)
         """The field values read, so the envelope can redact the secrets among them"""
 
