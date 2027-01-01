@@ -529,9 +529,19 @@ class _Jsonable:
                     f"a {type(value).__name__} member whose value holds itself, which has "
                     "no JSON form"
                 )
+            try:
+                member = value.value
+            except Exception:  # noqa: BLE001 - an Enum subclass's own value property is user code
+                # A placeholder in a context, as a value whose __class__ read raises is
+                # (#651); refused in data, as a dataclass whose field read raises is (#797)
+                if self.context:
+                    return UNPRINTABLE
+                raise SchemaError(
+                    f"cannot serialize a {type(value).__name__} member whose value raises when read"
+                ) from None
             self.open.add(id(value))
             try:
-                return self.value(value.value, depth)
+                return self.value(member, depth)
             finally:
                 self.open.discard(id(value))
         if isinstance(value, int) and not isinstance(value, bool) and value.bit_length() > 10_000:
