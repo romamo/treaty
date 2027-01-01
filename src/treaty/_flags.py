@@ -604,7 +604,14 @@ def apply_scalar(
             raise ParseError(
                 f"value for {flag!r} is not a valid {spec.cls.__name__}", context=ctx
             ) from None
-        exc.context.setdefault("flag", flag)  # so the field is not also reported missing
+        # So the field is not also reported missing: the collector keeps the errors=
+        # entries, one level deep, in place of this error. An entry that names its own
+        # flag, field, or argument keeps it; a malformed entry stays as it is, for its
+        # own refusal
+        exc.context.setdefault("flag", flag)
+        for entry in exc.errors:
+            if isinstance(entry, ParseError) and entry.field is None:
+                entry.context.setdefault("flag", flag)
         raise
     except (TypeError, ValueError) as exc:
         if secret:
