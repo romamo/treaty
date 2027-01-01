@@ -78,10 +78,14 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
     key took, such as ``"1"`` after ``1`` or a second ``[UNPRINTABLE]``, is suffixed
     ``#2``, ``#3``, and so on, as the redaction walk's are (#589).
     A container met again inside itself becomes ``[CYCLE]`` there (#583), and past
-    ``MAX_NODES`` values the rest is ``...`` (#598). With ``keep_keys``, a mapping key
-    json.dumps spells itself (``True``, ``None``, ``1.5``) stays as it is, so a terminal
-    still prints it as JSON spells it (#606), unless an earlier key took that spelling:
-    then it is that text, suffixed as above, so ``1`` after ``"1"`` is ``"1#2"`` (#681)"""
+    ``MAX_NODES`` values the rest is ``...`` (#598). With ``keep_keys``, a mapping key of
+    exact type ``bool``, ``int``, ``float`` or ``None`` stays as it is, so the redaction
+    walk after it reads a number key as a number (#258, #606). The envelope writes every
+    key as its text, ``True`` as ``True`` (#825), and so does the plain line at the top
+    level; below it the plain line writes a kept key as json.dumps does, ``True`` as
+    ``true``. A kept key one of whose spellings an earlier key took is its text, suffixed
+    as above: ``1`` after ``"1"`` is ``"1#2"`` (#681); ``True`` and ``"true"`` both stay at
+    the top level, while below it a later ``"true"`` is ``"true#2"``"""
     # Imported here, not at the top: _redact imports this module, so a top-level import
     # would be circular. The cycle marker and the path step are #581's, not a second copy
     from ._redact import CYCLE, _entered
@@ -121,20 +125,23 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
             return CYCLE
         if isinstance(value, Mapping):
             shown: dict[object, object] = {}
-            spelled: set[str] = set()  # each placed key as json.dumps writes it
+            written: set[str] = set()  # each placed key as the text it is written as
             for k, v in value.items():
                 text = key(k)
                 if not isinstance(text, str):  # a key keep_keys kept
-                    spelling = json.dumps(text)
-                    if spelling not in spelled:
-                        spelled.add(spelling)
+                    # The envelope writes it as its str(), True as True (#825); below the
+                    # top level the plain line writes it as json.dumps does, True as true
+                    spelling = printed(text)
+                    spellings = {spelling} if depth == 0 else {spelling, json.dumps(text)}
+                    if written.isdisjoint(spellings):
+                        written.update(spellings)
                         shown[text] = safe(v, depth + 1, inner)
                         continue
-                    # JSON spells it as an earlier key, such as 1 after "1": as text (#681)
+                    # Written as an earlier key is, such as 1 after "1": as text (#681)
                     text = spelling
                 # A key whose text another took, such as "1" after 1, is suffixed (#589)
-                text = unique(text, spelled)
-                spelled.add(text)
+                text = unique(text, written)
+                written.add(text)
                 shown[text] = safe(v, depth + 1, inner)
             return shown
         return [safe(v, depth + 1, inner) for v in value]

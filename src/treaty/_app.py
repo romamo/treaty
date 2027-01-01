@@ -5808,7 +5808,7 @@ class _Run:
             message = redact(message)
             suggestion = _redact_text(suggestion, redact)
             # json_safe bounds the depth the redaction walks, as the envelope's own does;
-            # keep_keys leaves a True or None key for the terminal to spell as JSON does
+            # keep_keys leaves a number key a number, which the redaction reads as one
             safe = json_safe(context, keep_keys=True)
             context = cast(dict[str, object], redacted(safe, redact))
         return self._envelope(
@@ -7170,7 +7170,7 @@ class _Run:
         entry = self.app.exits.framework(FrameworkCode.PRECONDITION)
         suggestion = _redact_text(exc.suggestion, redact)
         # After the check above, as a ParseError's: json_safe bounds the depth the
-        # redaction walks, and keep_keys leaves a key for the terminal to spell as JSON does
+        # redaction walks, and keep_keys leaves a number key a number, which it reads as one
         context = redacted(json_safe(exc.context, keep_keys=True), redact)
         return self._envelope(
             entry.code.value,
