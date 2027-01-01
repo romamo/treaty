@@ -486,6 +486,14 @@ def value_path(at: Sequence[str | int]) -> str | None:
     return "".join(out)
 
 
+def _claimed_again(kind: str, cls: type, step: str) -> str:
+    """Why a value is refused whose ``serialize=`` or ``dump`` form is its own again"""
+    return (
+        f"the {kind} {cls.__qualname__}'s {step} returned a value it would convert again "
+        "without end; return its JSON form, such as a str or a number"
+    )
+
+
 class _Jsonable:
     def __init__(
         self,
@@ -513,10 +521,19 @@ class _Jsonable:
             return UNPRINTABLE
         scalars = self.scalars
         # A registered scalar first: a str or int subclass has its own serialize=
+        # A form its own scalar or adapter would claim again is refused: converting it
+        # would call the same user code without end (#720)
         if (spec := scalars.for_value(value)) is not None:
-            return self.value(spec.serialize(value), depth)
+            form = spec.serialize(value)
+            if scalars.for_value(form) is spec:
+                raise SchemaError(_claimed_again("scalar", spec.cls, "serialize="))
+            return self.value(form, depth)
         if (adapter := scalars.adapters.for_value(value)) is not None:
-            return self.value(scalars.adapters.dump(value, adapter), depth)
+            form = scalars.adapters.dump(value, adapter)
+            # A form whose __class__ can't be read is answered by the next step, as before
+            if class_reads(form) and scalars.adapters.for_value(form) is adapter:
+                raise SchemaError(_claimed_again("output adapter", adapter.base, "dump"))
+            return self.value(form, depth)
         if isinstance(value, float) and not math.isfinite(value):
             raise SchemaError(f"{value!r} is not a finite number, and JSON has no NaN or Infinity")
         if isinstance(value, Enum):
