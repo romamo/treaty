@@ -68,6 +68,26 @@ def test_kept_keys_written_as_the_same_text_are_both_kept(
     assert len({str(k) for k in safe}) == len(table)
 
 
+@pytest.mark.parametrize(
+    ("table", "shown"),
+    [
+        ({"outer": {True: 1, "true": 2}}, {"outer": {True: 1, "true#2": 2}}),
+        ({"outer": {"true": 1, True: 2}}, {"outer": {"true": 1, "True": 2}}),
+        ({"outer": {None: 1, "null": 2}}, {"outer": {None: 1, "null#2": 2}}),
+        ({"outer": {True: 1, "True": 2}}, {"outer": {True: 1, "True#2": 2}}),
+        ({"outer": [{True: 1, "true": 2}]}, {"outer": [{True: 1, "true#2": 2}]}),
+        ({"outer": {True: 1, "false": 2}}, {"outer": {True: 1, "false": 2}}),
+    ],
+    ids=["bool", "bool-after", "none", "bool-text", "in-list", "no-collision"],
+)
+def test_a_nested_kept_key_is_judged_by_both_of_its_spellings(
+    table: dict[object, object], shown: dict[object, object]
+) -> None:
+    # Below the top level the plain line writes a kept key as json.dumps spells it, True
+    # as true, and the envelope as its str(), True as True: a clash with either is one
+    assert json_safe(table, keep_keys=True) == shown
+
+
 def test_kept_keys_without_a_collision_stay_as_they_are() -> None:
     safe = json_safe({True: 1, None: 2, 1.5: 3, 4: 5, "a": 6}, keep_keys=True)
     assert safe == {True: 1, None: 2, 1.5: 3, 4: 5, "a": 6}

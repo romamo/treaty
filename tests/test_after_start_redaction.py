@@ -148,6 +148,66 @@ def test_keys_written_as_the_same_text_are_both_written(
 ) -> None:
     # Each entry stays, under a key of its own, in the envelope and on the plain line (#681),
     # which write a key by its text, so only a key written as the same text is suffixed (#825)
+    code, out, _ = run_raising(raised, context)
+    assert code == exit_code
+    error = json.loads(out.splitlines()[-1], object_pairs_hook=distinct)["error"]
+    assert error["code"] == error_code
+    assert error["context"] == written
+    code, _, err = run_raising(raised, context, "--format", "plain")
+    assert code == exit_code
+    assert [f"  {k}: {v}" for k, v in written.items()] == err.splitlines()[1:3]
+
+
+@pytest.mark.parametrize(
+    ("context", "written", "line"),
+    [
+        (
+            {"outer": {True: 1, "true": 2}},
+            {"outer": {"True": 1, "true#2": 2}},
+            '  outer: {"true": 1, "true#2": 2}',
+        ),
+        (
+            {"outer": {None: 1, "null": 2}},
+            {"outer": {"None": 1, "null#2": 2}},
+            '  outer: {"null": 1, "null#2": 2}',
+        ),
+        (
+            {"outer": [{True: 1, "true": 2}]},
+            {"outer": [{"True": 1, "true#2": 2}]},
+            '  outer: {"true": 1, "true#2": 2}',
+        ),
+    ],
+    ids=["bool", "none", "in-list"],
+)
+@pytest.mark.parametrize(
+    ("raised", "exit_code", "error_code"),
+    [(ParseError, 1, "VALIDATION_AFTER_START"), (InputRequired, 4, "NEEDS_ANSWER")],
+    ids=["parse-error", "input-required"],
+)
+def test_nested_keys_written_as_the_same_json_text_are_both_written(
+    context: dict[object, object],
+    written: dict[str, object],
+    line: str,
+    raised: type[Exception],
+    exit_code: int,
+    error_code: str,
+) -> None:
+    # Below the top level the plain line writes True as true and None as null, as
+    # json.dumps does, so a "true" or "null" beside it is suffixed there too (#825)
+    code, out, _ = run_raising(raised, context)
+    assert code == exit_code
+    error = json.loads(out.splitlines()[-1], object_pairs_hook=distinct)["error"]
+    assert error["code"] == error_code
+    assert error["context"] == written
+    code, _, err = run_raising(raised, context, "--format", "plain")
+    assert code == exit_code
+    assert err.splitlines()[1] == line
+
+
+def run_raising(
+    raised: type[Exception], context: dict[object, object], *argv: str
+) -> tuple[int, str, str]:
+    """Run a command that raises ``raised`` with ``context`` while a secret flag is set"""
     app = App("probe", version="1.0.0")
 
     @app.command("fail", description="Fail", danger_level="safe", exit_codes=())
@@ -156,26 +216,16 @@ def test_keys_written_as_the_same_text_are_both_written(
             raise InputRequired("NEEDS_ANSWER", "need", suggestion="pass --yes", context=context)
         raise ParseError("bad", context=context)  # type: ignore[arg-type]
 
-    def run_as(*argv: str) -> tuple[int, str, str]:
-        out, err = io.StringIO(), io.StringIO()
-        code = app.run(
-            ["fail", "--token-from-env", "PROBE_TOKEN", *argv],
-            stdin=io.StringIO(),
-            stdout=out,
-            stderr=err,
-            env={"PROBE_TOKEN": WORD},
-            isatty=False,
-        )
-        return code, out.getvalue(), err.getvalue()
-
-    code, out, _ = run_as()
-    assert code == exit_code
-    error = json.loads(out.splitlines()[-1], object_pairs_hook=distinct)["error"]
-    assert error["code"] == error_code
-    assert error["context"] == written
-    code, _, err = run_as("--format", "plain")
-    assert code == exit_code
-    assert [f"  {k}: {v}" for k, v in written.items()] == err.splitlines()[1:3]
+    out, err = io.StringIO(), io.StringIO()
+    code = app.run(
+        ["fail", "--token-from-env", "PROBE_TOKEN", *argv],
+        stdin=io.StringIO(),
+        stdout=out,
+        stderr=err,
+        env={"PROBE_TOKEN": WORD},
+        isatty=False,
+    )
+    return code, out.getvalue(), err.getvalue()
 
 
 def distinct(pairs: list[tuple[str, object]]) -> dict[str, object]:
