@@ -7498,14 +7498,18 @@ class _Run:
                 else entry.suggestion,
                 fix_command=fix,
                 fix_required=_redact_text(exc.fix_required, redact),
-                hint=auth.hint
+                # Handler text too (#679); refresh_command stays verbatim, a command to run
+                # and the same value as fix_command, whose checks cover it
+                hint=_redact_text(auth.hint, redact)
                 if auth is not None
-                else exc.hint
+                else _redact_text(exc.hint, redact)
                 if isinstance(exc, TraversalStopped)
                 else None,
                 refresh_command=None if auth is None else auth.refresh_command,
                 expires_at=None if auth is None else auth.expires_at,
-                required_permission=None if auth is None else auth.required_permission,
+                required_permission=None
+                if auth is None
+                else _redact_text(auth.required_permission, redact),
                 retry_after_ms=retry_after if retrying else None,
                 retry_strategy=strategy if retrying else None,
                 conflict_id=exc.conflict_id,
