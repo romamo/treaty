@@ -5,6 +5,7 @@ written, naming the error, with no partial text of the object."""
 import io
 import json
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
@@ -247,6 +248,62 @@ def test_a_declared_exit_with_a_context_value_whose_type_cant_be_read() -> None:
     )
     assert code == FrameworkCode.NOT_FOUND
     assert json.loads(out.getvalue())["error"]["context"] == {"v": "[UNPRINTABLE]", "ok": 1}
+
+
+@dataclass
+class UnreadField:
+    """A dataclass whose field read raises: the read is user code (#805)"""
+
+    p: int
+
+    def __getattribute__(self, name: str) -> object:
+        if name == "p":
+            raise RuntimeError("no p")
+        return object.__getattribute__(self, name)
+
+
+def unread_field_exit_app() -> App:
+    app = App("probe", version="1.0.0")
+
+    @app.command("get", description="Get", danger_level="safe", exit_codes=("NOT_FOUND",))
+    def get(args: NoArgs, ctx: Ctx) -> dict[str, bool]:
+        raise Exit.NOT_FOUND("gone", context={"u": UnreadField(1), "ok": 1})
+
+    return app
+
+
+@pytest.mark.parametrize("fmt", ["json", "ndjson"])
+def test_a_declared_exit_with_a_dataclass_whose_field_read_raises(fmt: str) -> None:
+    out, err = io.StringIO(), io.StringIO()
+    code = unread_field_exit_app().run(
+        ["get", "--format", fmt], stdin=io.StringIO(), stdout=out, stderr=err, env={}, isatty=False
+    )
+    # ndjson writes the error as one JSON line on stderr
+    [line] = (out if fmt == "json" else err).getvalue().splitlines()
+    envelope = json.loads(line)
+    assert code == FrameworkCode.NOT_FOUND
+    assert envelope["error"]["code"] == "NOT_FOUND"
+    assert envelope["error"]["context"] == {"u": "[UNPRINTABLE]", "ok": 1}
+    assert "Traceback" not in err.getvalue()
+
+
+def test_output_data_holding_a_dataclass_whose_field_read_raises_is_refused() -> None:
+    # Data has no placeholder: refused naming the field, as an unreadable class is (#709)
+    app = App("probe", version="1.0.0")
+
+    @app.command("get", description="Get", danger_level="safe", exit_codes=())
+    def get(args: NoArgs, ctx: Ctx) -> dict[str, object]:
+        return {"v": UnreadField(1)}
+
+    out = io.StringIO()
+    code = app.run(
+        ["get"], stdin=io.StringIO(), stdout=out, stderr=io.StringIO(), env={}, isatty=False
+    )
+    error = json.loads(out.getvalue())["error"]
+    assert code != 0
+    assert error["code"] == "INVALID_OUTPUT"
+    assert "field 'p'" in error["message"]
+    assert "[UNPRINTABLE]" not in out.getvalue()
 
 
 def test_an_interrupt_from_str_still_propagates() -> None:
