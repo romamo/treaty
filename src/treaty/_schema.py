@@ -487,7 +487,8 @@ def value_path(at: Sequence[str | int]) -> str | None:
 
 
 def _claimed_again(kind: str, cls: type, step: str) -> str:
-    """Why a value is refused whose ``serialize=`` or ``dump`` form is its own again"""
+    """Why a value is refused whose ``serialize=`` or ``dump`` form is claimed again by
+    ``cls``, a scalar or adapter already converting it"""
     return (
         f"the {kind} {cls.__qualname__}'s {step} returned a value it would convert again "
         "without end; return its JSON form, such as a str or a number"
@@ -515,25 +516,26 @@ class _Jsonable:
         self.open: set[int] = set()
         """The containers being converted, by id, from the root down to the current one"""
 
-    def value(self, value: object, depth: int) -> object:
+    def value(self, value: object, depth: int, chain: tuple[object, ...] = ()) -> object:
+        """``chain`` holds the scalars and adapters already converting this value, each
+        one's ``serialize=`` or ``dump`` form handed to the next"""
         # isinstance reads __class__ through the value's __getattribute__, user code (D-2)
         if self.context and not class_reads(value):
             return UNPRINTABLE
         scalars = self.scalars
         # A registered scalar first: a str or int subclass has its own serialize=
-        # A form its own scalar or adapter would claim again is refused: converting it
-        # would call the same user code without end (#720)
+        # A form a scalar or adapter already converting this value would claim again is
+        # refused: converting it would call the same user code without end (#720, #820)
         if (spec := scalars.for_value(value)) is not None:
+            chain = (*chain, spec)
             form = spec.serialize(value)
-            if scalars.for_value(form) is spec:
-                raise SchemaError(_claimed_again("scalar", spec.cls, "serialize="))
-            return self.value(form, depth)
+            self.refuse_claimed_again(form, chain)
+            return self.value(form, depth, chain)
         if (adapter := scalars.adapters.for_value(value)) is not None:
+            chain = (*chain, adapter)
             form = scalars.adapters.dump(value, adapter)
-            # A form whose __class__ can't be read is answered by the next step, as before
-            if class_reads(form) and scalars.adapters.for_value(form) is adapter:
-                raise SchemaError(_claimed_again("output adapter", adapter.base, "dump"))
-            return self.value(form, depth)
+            self.refuse_claimed_again(form, chain)
+            return self.value(form, depth, chain)
         if isinstance(value, float) and not math.isfinite(value):
             raise SchemaError(f"{value!r} is not a finite number, and JSON has no NaN or Infinity")
         if isinstance(value, Enum):
@@ -606,6 +608,21 @@ class _Jsonable:
             return self.container(value, depth + 1)
         finally:
             self.open.discard(id(value))
+
+    def refuse_claimed_again(self, form: object, chain: tuple[object, ...]) -> None:
+        """Raise when the scalar or adapter that would convert ``form`` is on ``chain``,
+        naming it: the one the cycle returns to"""
+        scalars = self.scalars
+        if (spec := scalars.for_value(form)) is not None:
+            if any(spec is step for step in chain):
+                raise SchemaError(_claimed_again("scalar", spec.cls, "serialize="))
+            return
+        # A form whose __class__ can't be read is answered by the next step, as before
+        if not class_reads(form):
+            return
+        adapter = scalars.adapters.for_value(form)
+        if adapter is not None and any(adapter is step for step in chain):
+            raise SchemaError(_claimed_again("output adapter", adapter.base, "dump"))
 
     def container(self, value: object, depth: int) -> object:
         # A try costs nothing until a SchemaError passes it; it gains its key on the way out,

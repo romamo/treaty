@@ -159,18 +159,22 @@ def _redacted(
     sets: bool,
     budget: NodeBudget,
     serial: Callable[[object], object] | None,
+    chain: tuple[type, ...] = (),
 ) -> object:
+    """``chain`` holds the types already stepped on to reach ``value`` by ``serial``"""
     # one id per container above, so the path's size is the depth
     if (cut and len(path) > _MAX_DEPTH) or budget.spent():
         return CUT
     # Before a str: a str subclass may be a registered scalar with its own serialize=
     if serial is not None and (form := serial(value)) is not value:
-        if type(form) is type(value):
-            # Left as it is for the serializer, which refuses it: its scalar would take
-            # that form again without end (#720)
+        chain = (*chain, type(value))
+        # By identity, not a metaclass's __eq__, which is user code
+        if any(type(form) is kind for kind in chain):
+            # Left as it is for the serializer, which refuses it: a scalar or adapter
+            # already converting it would take that form again without end (#720, #820)
             return value
         # At the value's own depth, as the serializer converts the form
-        new = _redacted(form, redact, path, cut, sets, budget, serial)
+        new = _redacted(form, redact, path, cut, sets, budget, serial, chain)
         return value if _kept(new, form) else new
     if isinstance(value, str):
         return redact(value)
