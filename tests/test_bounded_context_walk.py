@@ -7,10 +7,14 @@ Each walk now spends a fixed budget of nodes and writes what is past it as ``...
 import json
 import subprocess
 import sys
+from enum import Enum
 from pathlib import Path
+
+import pytest
 
 from treaty import External
 from treaty._envelope import NodeBudget, json_safe
+from treaty._errors import SchemaError
 from treaty._out import holds_external
 from treaty._redact import redacted
 from treaty._scalars import ScalarRegistry
@@ -167,6 +171,157 @@ def test_a_budgeted_conversion_writes_what_redacted_wrote_unbudgeted() -> None:
         whole = to_jsonable(context, ScalarRegistry(), base=Path("/"))
         cut = to_jsonable(context, ScalarRegistry(), base=Path("/"), budget=NodeBudget())
         assert redacted(cut, redact) == redacted(whole, redact)
+
+
+LATE_EXTERNAL = """
+import io, json, sys
+from dataclasses import dataclass
+from treaty import App, Ctx, Exit, External
+
+@dataclass(frozen=True, slots=True)
+class Box:
+    inner: object
+
+@dataclass(frozen=True, slots=True)
+class NoArgs:
+    pass
+
+app = App("probe", version="1.0.0")
+
+@app.command("find", description="Find", danger_level="safe", exit_codes=("NOT_FOUND",))
+def find(args: NoArgs, ctx: Ctx) -> dict[str, bool]:
+    late = {"list": [External("x")], "box": Box([External("x")])}[sys.argv[1]]
+    raise Exit.NOT_FOUND("bad", context={"flat": [*range(12_000), late]})
+
+out = io.StringIO()
+code = app.run(["find"], stdin=io.StringIO(), stdout=out, stderr=io.StringIO(), isatty=False)
+print(json.dumps([code, out.getvalue()]))
+"""
+
+CHAIN = """
+import json
+from pathlib import Path
+from treaty._envelope import NodeBudget
+from treaty._scalars import ScalarRegistry
+from treaty._schema import to_jsonable
+
+chain = [1]
+for _ in range(31):
+    chain = [chain, chain]
+print(json.dumps(to_jsonable({"chain": chain}, ScalarRegistry(), base=Path("/"),
+                             context=True, budget=NodeBudget())))
+"""
+
+
+def test_an_external_past_the_budget_of_a_declared_exit_is_refused() -> None:
+    # The budget writes what is past it as "...", yet an External there is still found,
+    # as converting it would have found it (#692)
+    for late in ("list", "box"):
+        code, out = json.loads(_run(LATE_EXTERNAL, late))
+        error = json.loads(out)["error"]
+        assert error["code"] == "INVALID_EXIT", late
+        assert "treaty.External" in str(error["message"])
+        assert code != 5
+
+
+def test_the_check_past_the_budget_visits_a_shared_chain_once() -> None:
+    # 2**31 paths through 32 distinct lists: the check of the cut part is still prompt
+    shown = _run(CHAIN)
+    assert '"..."' in shown
+
+
+FRESH = """
+import io, json, sys
+from dataclasses import dataclass, field
+from treaty import App, Ctx, Exit
+
+@dataclass
+class Node:
+    child: object = field(init=False)
+
+Node.child = property(lambda self: Node())  # a fresh Node on every read, without end
+
+@dataclass
+class Wide:
+    level: int
+    left: object = field(init=False)
+    right: object = field(init=False)
+
+# 2**31 fresh Wides, 30 deep: within the depth limit, past any count
+Wide.left = property(lambda self: Wide(self.level + 1) if self.level < 30 else None)
+Wide.right = property(lambda self: Wide(self.level + 1) if self.level < 30 else None)
+
+@dataclass(frozen=True, slots=True)
+class NoArgs:
+    pass
+
+app = App("probe", version="1.0.0")
+
+@app.command("find", description="Find", danger_level="safe", exit_codes=("NOT_FOUND",))
+def find(args: NoArgs, ctx: Ctx) -> dict[str, bool]:
+    late = {"deep": Node(), "wide": Wide(0)}[sys.argv[1]]
+    raise Exit.NOT_FOUND("bad", context={"flat": [*range(12_000), late]})
+
+out = io.StringIO()
+code = app.run(["find"], stdin=io.StringIO(), stdout=out, stderr=io.StringIO(), isatty=False)
+print(json.dumps([code, out.getvalue()]))
+"""
+
+
+def test_the_check_past_the_budget_ends_on_a_field_made_fresh_on_each_read() -> None:
+    # Each read makes a new dataclass, so checking each once by id never ends the walk:
+    # past the depth limit or the count nothing proves the cut part holds no External,
+    # and the exit is refused rather than hanging with no envelope
+    for late in ("deep", "wide"):
+        code, out = json.loads(_run(FRESH, late))
+        error = json.loads(out)["error"]
+        assert error["code"] == "INVALID_EXIT", late
+        assert "treaty.External" in str(error["message"])
+        assert code != 5
+
+
+def test_the_check_past_the_budget_skips_a_value_whose_type_cannot_be_read() -> None:
+    class Unreadable:
+        def __getattribute__(self, name: str) -> object:
+            raise RuntimeError(name)
+
+    context = {"flat": [*range(12_000), [Unreadable()]]}
+    cut = to_jsonable(context, ScalarRegistry(), base=Path("/"), context=True, budget=NodeBudget())
+    assert isinstance(cut, dict)
+    assert cut["flat"][-1] == "..."
+
+
+class Spooked(type):
+    """A metaclass whose attribute lookup raises: the dataclass check reads the class"""
+
+    def __getattribute__(cls, name: str) -> object:
+        raise RuntimeError("spooked")
+
+
+class Ghost(metaclass=Spooked):
+    pass
+
+
+def test_the_check_past_the_budget_skips_a_value_whose_class_lookup_raises() -> None:
+    # Conversion writes it [UNPRINTABLE] (#709); the check of the cut part skips it
+    context = {"flat": [*range(12_000), [Ghost()]]}
+    cut = to_jsonable(context, ScalarRegistry(), base=Path("/"), context=True, budget=NodeBudget())
+    assert isinstance(cut, dict)
+    assert cut["flat"][-1] == "..."
+
+
+class Marked(Enum):
+    A = (1, External("x"))
+
+
+def test_the_check_past_the_budget_reads_an_enum_members_value() -> None:
+    # Conversion converts a member's value (#712), so an External there is refused
+    # past the budget too
+    for where in ([Marked.A], [*range(12_000), [Marked.A]]):
+        with pytest.raises(SchemaError, match="treaty.External"):
+            to_jsonable(
+                {"flat": where}, ScalarRegistry(), base=Path("/"), context=True, budget=NodeBudget()
+            )
 
 
 def test_holds_external_finds_one_shared_or_met_deep_before_it_is_met_near_the_top() -> None:

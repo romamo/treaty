@@ -1,0 +1,3 @@
+### Fixed
+
+- A declared exit whose context holds a `treaty.External` past the 10,000 values a context is converted in full is refused with `INVALID_EXIT` again, as one within them is, rather than keeping its code with the External written as `...`. The part past the budget is still cut; it is checked for an External visiting each container once, so a context of containers shared many times over is still written at once. A part past the budget nesting more than 400 arrays and objects deep, or holding more than 10,000 of them, such as a dataclass whose field makes a fresh one on each read, is too large to check and is refused with `INVALID_EXIT` too, rather than hanging with no envelope (#692)

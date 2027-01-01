@@ -29,7 +29,7 @@ from enum import Enum, Flag
 from pathlib import Path
 from typing import Any
 
-from ._envelope import _MAX_DEPTH, CUT, UNPRINTABLE, NodeBudget, class_reads
+from ._envelope import _MAX_DEPTH, CUT, MAX_NODES, UNPRINTABLE, NodeBudget, class_reads
 from ._errors import RegistrationError, SchemaError
 from ._flags import FLAG_META
 from ._out import Binary, External, out_spec, union_of
@@ -444,10 +444,11 @@ def to_jsonable(
     With ``context``, an error's context: a value whose type can't be read, its
     ``__getattribute__`` raising, is written as ``[UNPRINTABLE]`` (#651). With a
     ``budget``, for an error's context, the items past it are ``CUT``, unconverted:
-    containers shared many times over are not expanded without end (#598). It counts what
-    ``redacted`` counts on the result, and also the items past the depth limit, which
-    ``redacted`` cuts uncounted (#584): a context within that limit that ``redacted``
-    writes in full is converted in full"""
+    containers shared many times over are not expanded without end (#598), yet a
+    ``treaty.External`` among them is still refused, as converting it would be (#692).
+    It counts what ``redacted`` counts on the result, and also the items past the depth
+    limit, which ``redacted`` cuts uncounted (#584): a context within that limit that
+    ``redacted`` writes in full is converted in full"""
     return _Jsonable(scalars, base, budget, context=context).value(value, 0)
 
 
@@ -506,6 +507,10 @@ class _Jsonable:
         uncounted, as ``scrub`` writes it (#613)"""
         self.open: set[int] = set()
         """The containers being converted, by id, from the root down to the current one"""
+        self.checked: dict[int, object] = {}
+        """The containers past the budget already checked for an External, by id; each
+        kept, so its id isn't reused by a value made during the check. Shared by every
+        cut item of the conversion, so together they check no more than ``MAX_NODES``"""
 
     def value(self, value: object, depth: int) -> object:
         # isinstance reads __class__ through the value's __getattribute__, user code (D-2)
@@ -552,10 +557,7 @@ class _Jsonable:
         if isinstance(value, Decimal):
             return _decimal(value)
         if isinstance(value, External):
-            raise SchemaError(
-                "treaty.External, which marks a top-level value of error.context only; "
-                "Out(external=True) or external=True marks data"
-            )
+            raise _external()
         try:
             container = isinstance(value, (list, tuple, dict)) or (
                 dataclasses.is_dataclass(value) and not isinstance(value, type)
@@ -592,8 +594,9 @@ class _Jsonable:
 
     def container(self, value: object, depth: int) -> object:
         # A try costs nothing until a SchemaError passes it; it gains its key on the way out,
-        # so no path is built for a value that converts. An item past the budget is CUT,
-        # checked here rather than in a helper: a frame per level more would reach the
+        # so no path is built for a value that converts. An item past the budget is CUT
+        # (in a context, once cut() found no External in it), the budget checked here
+        # rather than in a helper: a frame per level more would reach the
         # recursion limit before MAX_OUTPUT_DEPTH. A masked key's value is REDACTED before
         # the budget is spent, as scrub masks it before it counts; with masking, an item
         # past scrub's depth limit is CUT, unconverted and uncounted, as scrub cuts it
@@ -604,7 +607,9 @@ class _Jsonable:
             for i, v in enumerate(value):
                 try:
                     items.append(
-                        CUT if deep or (budget and budget.spent()) else self.value(v, depth)
+                        self.cut(v, depth)
+                        if deep or (budget and budget.spent())
+                        else self.value(v, depth)
                     )
                 except SchemaError as exc:
                     exc.at = (i, *exc.at)
@@ -621,7 +626,11 @@ class _Jsonable:
                     out[k] = REDACTED
                     continue
                 try:
-                    out[k] = CUT if deep or (budget and budget.spent()) else self.value(v, depth)
+                    out[k] = (
+                        self.cut(v, depth)
+                        if deep or (budget and budget.spent())
+                        else self.value(v, depth)
+                    )
                 except SchemaError as exc:
                     exc.at = (k, *exc.at)
                     raise
@@ -637,8 +646,93 @@ class _Jsonable:
                 continue
             try:
                 item = getattr(value, f.name)
-                fields[f.name] = CUT if budget and budget.spent() else self.value(item, depth)
+                fields[f.name] = (
+                    self.cut(item, depth) if budget and budget.spent() else self.value(item, depth)
+                )
             except SchemaError as exc:
                 exc.at = (f.name, *exc.at)
                 raise
         return fields
+
+    def cut(self, value: object, depth: int) -> str:
+        """``CUT`` for an item past the budget or the depth limit, unconverted, the item
+        at ``depth`` as conversion would have met it. In an error's context it is checked
+        first for a ``treaty.External``, which converting it would have refused (#692):
+        each container once, by id, so the check costs the distinct containers, not the
+        paths through shared ones (#598), and with a stack rather than recursion, so no
+        depth reaches the recursion limit. A field read may make a fresh dataclass each
+        time, so the check stops at ``MAX_OUTPUT_DEPTH``, as conversion would, and past
+        ``MAX_NODES`` containers and Enum members checked in the whole conversion: past
+        either nothing proves the rest holds no External, and it is refused as one. It
+        runs no user code that conversion wouldn't: a value whose ``__class__`` read
+        raises is skipped, as conversion writes it ``[UNPRINTABLE]`` (#651), and a
+        registered scalar's or an adapter's value is never serialized or dumped, its own
+        value not walked. The error's ``at`` is the cut item's place, not the External's
+        inside it"""
+        if not self.context:
+            # An audit argument past scrub's limits is cut as scrub cuts it: an External
+            # there reaches nobody, and one converted is written [UNPRINTABLE] anyway
+            return CUT
+        scalars, checked = self.scalars, self.checked
+        stack = [(value, depth)]
+        while stack:
+            item, nested = stack.pop()
+            # isinstance reads __class__ through the value's __getattribute__, user code
+            if not class_reads(item):
+                continue
+            if scalars.for_value(item) is not None or scalars.adapters.for_value(item) is not None:
+                continue
+            if isinstance(item, External):
+                raise _external()
+            if isinstance(item, Enum):
+                # Its value, as conversion converts it (#712); each member once, so one
+                # whose value holds itself ends the check
+                if id(item) not in checked:
+                    _check_one_more(checked, item)
+                    stack.append((item.value, nested))
+                continue
+            try:
+                container = isinstance(item, (list, tuple, dict)) or (
+                    dataclasses.is_dataclass(item) and not isinstance(item, type)
+                )
+            except Exception:  # noqa: BLE001 - a metaclass's attribute lookup is user code
+                # Skipped, as conversion writes it [UNPRINTABLE] in a context (#709)
+                continue
+            if not container or id(item) in checked:
+                continue
+            if nested >= MAX_OUTPUT_DEPTH:
+                raise SchemaError(
+                    f"a part of error.context past its first {MAX_NODES} values nests more "
+                    f"than {MAX_OUTPUT_DEPTH} arrays and objects deep, too deep to check for "
+                    "a treaty.External; return a flatter context"
+                )
+            _check_one_more(checked, item)
+            nested += 1
+            if isinstance(item, dict):
+                # items(), as conversion reads a dict, a subclass's own included
+                stack.extend((v, nested) for _, v in item.items())
+            elif isinstance(item, (list, tuple)):
+                stack.extend((v, nested) for v in item)
+            else:
+                assert dataclasses.is_dataclass(item) and not isinstance(item, type)
+                stack.extend((getattr(item, f.name), nested) for f in dataclasses.fields(item))
+        return CUT
+
+
+def _check_one_more(checked: dict[int, object], item: object) -> None:
+    """Record ``item`` as checked for an External past the budget, kept so its id isn't
+    reused; past ``MAX_NODES`` of them nothing proves the rest holds none (#692)"""
+    if len(checked) >= MAX_NODES:
+        raise SchemaError(
+            f"a part of error.context past its first {MAX_NODES} values holds more than "
+            f"{MAX_NODES} arrays, objects, and Enum members, too many to check for a "
+            "treaty.External; return a smaller context"
+        )
+    checked[id(item)] = item
+
+
+def _external() -> SchemaError:
+    return SchemaError(
+        "treaty.External, which marks a top-level value of error.context only; "
+        "Out(external=True) or external=True marks data"
+    )
