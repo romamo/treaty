@@ -13,7 +13,7 @@ import pytest
 from jsonschema import Draft7Validator, ValidationError
 from pydantic import BaseModel, Field
 
-from treaty import App, Arg, Batch, Ctx, NoArgs, Out, RegistrationError
+from treaty import App, Arg, Batch, Ctx, Exit, NoArgs, Out, RegistrationError
 from treaty import Item as BatchItem
 from treaty._audit import Change, audit, schema_change, schema_lock
 from treaty._mcp import call_tool, tool_entries
@@ -414,3 +414,38 @@ def test_a_streaming_command_masks_a_deep_secret_and_refuses_a_too_deep_event() 
     code, env = run(app, ["deep"])
     assert code == 1 and env["error"]["code"] == "INVALID_OUTPUT"
     assert f"more than {MAX_OUTPUT_DEPTH}" in env["error"]["message"]
+
+
+@dataclass
+class _LoopL:
+    n: int
+
+
+@dataclass
+class _LoopM:
+    n: int
+
+
+def test_a_scalar_that_wraps_itself_in_a_container_does_not_crash() -> None:
+    app = App("rec", version="1.0.0")
+    app.exit_code("E_FAIL", 80, description="Failed", retryable=False, side_effects="none")
+    app.scalar(_LoopL, parse=lambda s: _LoopL(int(s)), serialize=lambda v: [_LoopL(v.n)])
+    app.scalar(_LoopM, parse=lambda s: _LoopM(int(s)), serialize=lambda v: _LoopL(v.n))
+
+    @app.command("direct", description="Direct", danger_level="safe", exit_codes=())
+    def direct(args: NoArgs, ctx: Ctx) -> _LoopL:
+        return _LoopL(1)
+
+    @app.command(
+        "ctx",
+        description="Context",
+        danger_level="safe",
+        exit_codes=["E_FAIL"],
+    )
+    def ctx_err(args: NoArgs, ctx: Ctx) -> dict[str, str]:
+        raise Exit.E_FAIL("boom", context={"item": _LoopM(1)})
+
+    code, env = run(app, ["direct"])
+    assert code == 1 and env["error"]["code"] == "INVALID_OUTPUT"
+    code_ctx, env_ctx = run(app, ["ctx"])
+    assert code_ctx == 1 and env_ctx["error"]["code"] == "INVALID_EXIT"
