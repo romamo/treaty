@@ -637,6 +637,18 @@ class _Jsonable:
                 continue
             try:
                 item = getattr(value, f.name)
+            except Exception:  # noqa: BLE001 - a dataclass's field read is user code
+                # A property or __getattribute__ that raises: a placeholder in a context, as
+                # a value whose __class__ read raises is (#651); refused in data (#805)
+                if self.context:
+                    return UNPRINTABLE
+                refusal = SchemaError(
+                    f"cannot serialize a {type(value).__name__} whose field {f.name!r} "
+                    "raises when read"
+                )
+                refusal.at = (f.name,)
+                raise refusal from None
+            try:
                 fields[f.name] = CUT if budget and budget.spent() else self.value(item, depth)
             except SchemaError as exc:
                 exc.at = (f.name, *exc.at)
