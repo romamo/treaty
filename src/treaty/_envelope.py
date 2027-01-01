@@ -80,10 +80,12 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
     A container met again inside itself becomes ``[CYCLE]`` there (#583), and past
     ``MAX_NODES`` values the rest is ``...`` (#598). With ``keep_keys``, a mapping key of
     exact type ``bool``, ``int``, ``float`` or ``None`` stays as it is, so the redaction
-    walk after it reads a number key as a number (#258, #606). The envelope and the plain
-    line still write every key as its text, ``True`` as ``True`` (#825), so a kept key
-    whose text an earlier key took is that text, suffixed as above: ``1`` after ``"1"``
-    is ``"1#2"`` (#681), while ``True`` and ``"true"`` both stay"""
+    walk after it reads a number key as a number (#258, #606). The envelope writes every
+    key as its text, ``True`` as ``True`` (#825), and so does the plain line at the top
+    level; below it the plain line writes a kept key as json.dumps does, ``True`` as
+    ``true``. A kept key one of whose spellings an earlier key took is its text, suffixed
+    as above: ``1`` after ``"1"`` is ``"1#2"`` (#681); ``True`` and ``"true"`` both stay at
+    the top level, while below it a later ``"true"`` is ``"true#2"``"""
     # Imported here, not at the top: _redact imports this module, so a top-level import
     # would be circular. The cycle marker and the path step are #581's, not a second copy
     from ._redact import CYCLE, _entered
@@ -127,10 +129,12 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
             for k, v in value.items():
                 text = key(k)
                 if not isinstance(text, str):  # a key keep_keys kept
-                    # Written as its str(), True as True, not as json.dumps spells it (#825)
+                    # The envelope writes it as its str(), True as True (#825); below the
+                    # top level the plain line writes it as json.dumps does, True as true
                     spelling = printed(text)
-                    if spelling not in written:
-                        written.add(spelling)
+                    spellings = {spelling} if depth == 0 else {spelling, json.dumps(text)}
+                    if written.isdisjoint(spellings):
+                        written.update(spellings)
                         shown[text] = safe(v, depth + 1, inner)
                         continue
                     # Written as an earlier key is, such as 1 after "1": as text (#681)
