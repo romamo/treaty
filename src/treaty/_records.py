@@ -50,6 +50,7 @@ from ._protect import SOURCE_KEY, TRUSTED_KEY, protect
 from ._redact import (
     MIN_REDACTED,
     LearnedSecrets,
+    _is_dataclass,
     line_fragments,
     redacted,
     replacer,
@@ -82,6 +83,9 @@ ITEMS_EMITTED_KEY = "items_emitted"
 _TRUST_KEYS = frozenset({SOURCE_KEY, TRUSTED_KEY})
 """Trust tags an external upstream adds (REQ-F-035); not fields of the record"""
 _GENERAL = ExitCodeName("GENERAL_ERROR")
+_UNREAD = object()
+"""The form a context value whose type can't be read steps on to: redaction leaves it as
+it is, so it keeps the value (#684)"""
 
 WarnSink = Callable[[str, str, Mapping[str, object]], None]
 
@@ -179,10 +183,10 @@ class RecordSpec:
 
     def _scrub(self, exc: CliExit, spellings: set[str]) -> None:
         """Replace in ``exc``'s message, detail, suggestion, fix command, fix required,
-        conflict id and data every one of ``spellings``, the record's secret-named fields'
-        values (#547, #552). Its context has only the values under secret-named keys
-        masked here: the run serializes it before it redacts ``spellings``, which it holds
-        too, as for any ``Exit``, so a set is refused whatever it holds (#597)"""
+        conflict id, context and data every one of ``spellings``, the record's secret-named
+        fields' values (#547, #552, #684), the context's values under secret-named keys
+        masked too. A set in the context or the data stays a set, so it is refused
+        whatever it holds (#597, #641)"""
         if not spellings:
             return
         redact = replacer(spellings)
@@ -199,19 +203,29 @@ class RecordSpec:
             exc.fix_required = redact(exc.fix_required)
         if isinstance(exc.conflict_id, str):
             exc.conflict_id = redact(exc.conflict_id)
-        # Redacted, a set holding a secret would become a list the strict serializer lets
-        # through, where a clean one is refused with INVALID_EXIT
-        exc.context = scrub_fields(exc.context)
-        # Redacted here, as a handler that catches the Exit may return it in a success
-        # envelope the run does not redact. A set stays a set, so the strict serializer
-        # refuses it whatever it holds, or a registered scalar takes it (#641), and a cycle
-        # stays one, which it refuses too (#631); a namedtuple stays one, another tuple
-        # subclass with a secret becomes a list (#568), and a dataclass with a secret is
-        # rebuilt as one of its type, its fields redacted (#689). A registered scalar's or
-        # an output adapter's value is serialized through it, then redacted, as the error
-        # path redacts it once serialized (#560, #711). Data is no error context: written
-        # whole, never cut at json_safe's depth (#584)
+        # The context and the data are redacted here, as a handler that catches the Exit may
+        # return them in a success envelope the run does not redact (#684). In both a set
+        # stays a set, so the strict serializer refuses it whatever it holds, or a
+        # registered scalar takes it (#597, #641), and a cycle in the data stays one, which
+        # it refuses too (#631); a namedtuple stays one, another tuple subclass with a
+        # secret becomes a list (#568), and a dataclass with a secret is rebuilt as one of
+        # its type, its fields redacted (#689). A registered scalar's or an output
+        # adapter's value is serialized through it, then redacted, as the error path
+        # redacts it once serialized (#560, #711). The context is cut at json_safe's depth,
+        # as scrub_fields cuts it; data is no error context: written whole (#584)
+        exc.context = typing.cast(
+            dict[str, object],
+            redacted(scrub_fields(exc.context), redact, sets=True, serial=self._context_step),
+        )
         exc.data = redacted(exc.data, redact, cut=False, sets=True, serial=self._serialized)
+
+    def _context_step(self, value: object) -> object:
+        """``_serialized``, except that a value whose type can't be read steps on to a
+        form redaction leaves as it is, so the value itself is kept: an error's context
+        writes it ``[UNPRINTABLE]``, as it does any other (#651, #684)"""
+        if _is_dataclass(value) is None:
+            return _UNREAD
+        return self._serialized(value)
 
     def _serialized(self, value: object) -> object:
         """``value`` one step on to JSON, through its registered scalar's ``serialize=`` or
