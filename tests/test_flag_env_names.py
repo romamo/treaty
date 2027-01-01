@@ -629,6 +629,30 @@ def test_an_object_flag_reads_its_json_from_a_declared_name() -> None:
     assert env_error["code"] == argv_error["code"]
 
 
+def test_every_field_error_of_an_object_read_from_a_variable_names_it() -> None:
+    @dataclass(frozen=True)
+    class Args:
+        window: Window = Flag(description="Window", env=("IBKR_WINDOW",))
+        token: str = Flag(description="Token", pattern=r"flex-tok-[0-9a-f]{8}", env=("IBKR_T",))
+
+    app = App("py-ibkr", version="1.0.0")
+
+    @app.command("span", description="Span", danger_level="safe", exit_codes=())
+    def span(args: Args, ctx: Ctx) -> NoArgs:
+        return NoArgs()
+
+    bad = "flex-tok-NOT-HEX!"
+    env = {"IBKR_WINDOW": '{"start": "x", "end": "y"}', "IBKR_T": bad}
+    code, out, err = run(["span", "--format", "json"], env, app=app)
+    errors = json.loads(out)["error"]["errors"]
+    assert code == 2 and bad not in out and bad not in err
+    sources = [e["context"]["source"] for e in errors]
+    assert sorted(sources) == ["IBKR_T", "IBKR_WINDOW", "IBKR_WINDOW"]
+    for e in errors:
+        var = e["context"]["source"]
+        assert e["message"].startswith(f"{var}: ") and f"{var}: {var}" not in e["message"]
+
+
 def test_a_list_of_objects_cannot_declare_names() -> None:
     @dataclass(frozen=True)
     class Args:
