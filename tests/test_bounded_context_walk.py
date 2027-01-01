@@ -7,10 +7,14 @@ Each walk now spends a fixed budget of nodes and writes what is past it as ``...
 import json
 import subprocess
 import sys
+from enum import Enum
 from pathlib import Path
+
+import pytest
 
 from treaty import External
 from treaty._envelope import NodeBudget, json_safe
+from treaty._errors import SchemaError
 from treaty._out import holds_external
 from treaty._redact import redacted
 from treaty._scalars import ScalarRegistry
@@ -254,6 +258,20 @@ def test_the_check_past_the_budget_skips_a_value_whose_class_lookup_raises() -> 
     cut = to_jsonable(context, ScalarRegistry(), base=Path("/"), context=True, budget=NodeBudget())
     assert isinstance(cut, dict)
     assert cut["flat"][-1] == "..."
+
+
+class Marked(Enum):
+    A = (1, External("x"))
+
+
+def test_the_check_past_the_budget_reads_an_enum_members_value() -> None:
+    # Conversion converts a member's value (#712), so an External there is refused
+    # past the budget too
+    for where in ([Marked.A], [*range(12_000), [Marked.A]]):
+        with pytest.raises(SchemaError, match="treaty.External"):
+            to_jsonable(
+                {"flat": where}, ScalarRegistry(), base=Path("/"), context=True, budget=NodeBudget()
+            )
 
 
 def test_holds_external_finds_one_shared_or_met_deep_before_it_is_met_near_the_top() -> None:

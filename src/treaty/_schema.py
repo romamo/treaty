@@ -674,6 +674,13 @@ class _Jsonable:
                 continue
             if isinstance(item, External):
                 raise _external()
+            if isinstance(item, Enum):
+                # Its value, as conversion converts it (#712); each member once, so one
+                # whose value holds itself ends the check
+                if id(item) not in checked:
+                    checked[id(item)] = item
+                    stack.append(item.value)
+                continue
             try:
                 container = isinstance(item, (list, tuple, dict)) or (
                     dataclasses.is_dataclass(item) and not isinstance(item, type)
