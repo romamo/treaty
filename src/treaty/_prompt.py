@@ -168,6 +168,7 @@ class Prompter:
 
     def prompt(self, text: str, *, flag: str) -> str:
         self._check_text("prompt", "text", text)
+        self._check_text("prompt", "flag", flag)
         self._check_declared("prompt")
         if flag not in self.flags:
             # The suggestion off a terminal names it: a flag the command lacks is a dead end
