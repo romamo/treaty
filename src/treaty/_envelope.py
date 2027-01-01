@@ -141,21 +141,27 @@ def _kept_whole(value: object) -> bool:
 def masked_by_name(value: object, kept: Callable[[object], bool] = _kept_whole) -> object:
     """``value`` with each item under a secret name ``[REDACTED]``: a mapping's value whose
     key names one by either of its texts (``key_name``, #694), and a namedtuple's field
-    whose name does (#600). For a log layer, read before the value is made JSON, where a
-    namedtuple becomes a plain list and a key its ``str``, and both names are gone. The
-    value itself when nothing is masked, so its JSON is as before. Walked as ``json_safe``
-    walks it: past its depth limit or node budget the rest is ``...``, and a container
-    met again inside itself is ``[CYCLE]``, as it writes them, so the conversion after
-    never walks into an unmasked copy. An object whose ``__class__`` read raises is left
-    for it to write as its placeholder. A value ``kept`` holds, such as a registered
+    whose name does (#600), also inside a dataclass's fields, the dataclass then one of
+    its type holding the masked fields (#798). For a log layer, read before the value is
+    made JSON, where a namedtuple becomes a plain list and a key its ``str``, and both
+    names are gone. The value itself when nothing is masked, so its JSON is as before.
+    Walked as ``json_safe`` walks it: past its depth limit or node budget the rest is
+    ``...``, and a container met again inside itself is ``[CYCLE]``, as it writes them,
+    so the conversion after never walks into an unmasked copy. A cut inside a dataclass
+    masks too: ``json_safe`` writes a dataclass's text whole, past any limit. An object
+    whose ``__class__`` read raises, or a dataclass whose field read does, is left for it
+    to write as its placeholder. A value ``kept`` holds, such as a registered
     scalar the conversion hands its own ``serialize=``, is left as it is: rebuilt with a
     ``[REDACTED]`` item, that code may refuse it and crash the run"""
     # Imported here, not at the top: _redact imports this module
     from ._redact import (
         CYCLE,
         REDACTED,
+        _dataclass,
         _entered,
         _field_names,
+        _fields,
+        _is_dataclass,
         _items,
         _set,
         _tuple,
@@ -165,6 +171,8 @@ def masked_by_name(value: object, kept: Callable[[object], bool] = _kept_whole) 
 
     budget = NodeBudget()
     hidden = False
+    boxed = 0
+    """How many dataclasses the walk is inside"""
 
     def masked() -> str:
         nonlocal hidden
@@ -180,11 +188,21 @@ def masked_by_name(value: object, kept: Callable[[object], bool] = _kept_whole) 
         return class_reads(key) and secret_name(key_name(key))
 
     def walk(value: object, depth: int, path: frozenset[int]) -> object:
+        nonlocal hidden
         if depth > _MAX_DEPTH or budget.spent():
+            # Cut inside a dataclass, whose text json_safe writes whole: masked, so the
+            # part past the cut is never written in clear (#798)
+            hidden = hidden or boxed > 0
             return CUT
-        # Any Mapping, as json_safe walks one, such as a mappingproxy
-        if not class_reads(value) or not isinstance(value, (Mapping, list, tuple, set, frozenset)):
+        if not class_reads(value):
             return value
+        # Any Mapping, as json_safe walks one, such as a mappingproxy
+        if not isinstance(value, (Mapping, list, tuple, set, frozenset)):
+            # A dataclass instance, not its class, nor an Enum member with a dataclass
+            # mixin, which is written as its value (#798)
+            if isinstance(value, Enum) or not _is_dataclass(value) or kept(value):
+                return value
+            return fields(value, depth, path)
         if kept(value):
             return value
         inner = _entered(value, path)
@@ -213,6 +231,27 @@ def masked_by_name(value: object, kept: Callable[[object], bool] = _kept_whole) 
             for i, v in enumerate(items)
         ]
         return value if same(new, items) else _tuple(value, items, new)
+
+    def fields(value: object, depth: int, path: frozenset[int]) -> object:
+        nonlocal boxed
+        inner = _entered(value, path)
+        if inner is None:
+            return CYCLE
+        # Each field read once, guarded: a field read is user code, such as a property
+        # or the class's __getattribute__; one that raises leaves the value for the
+        # conversion to write as its placeholder
+        read = _fields(value)
+        if read is None:
+            return value
+        old = list(read.values())
+        boxed += 1
+        try:
+            new = [walk(v, depth + 1, inner) for v in old]
+        finally:
+            boxed -= 1
+        # Masked inside: one of its type holding the masked fields, made without its
+        # __init__, so json_safe still writes its text and to_jsonable its fields
+        return value if same(new, old) else _dataclass(value, read, new)
 
     shown = walk(value, 0, frozenset())
     # Nothing masked: the value as it is, cut and cycles left to the conversion
