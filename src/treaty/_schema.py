@@ -512,11 +512,18 @@ class _Jsonable:
         if self.context and not class_reads(value):
             return UNPRINTABLE
         scalars = self.scalars
-        # A registered scalar first: a str or int subclass has its own serialize=
-        if (spec := scalars.for_value(value)) is not None:
-            return self.value(spec.serialize(value), depth)
-        if (adapter := scalars.adapters.for_value(value)) is not None:
-            return self.value(scalars.adapters.dump(value, adapter), depth)
+        try:
+            # A registered scalar first: a str or int subclass has its own serialize=
+            if (spec := scalars.for_value(value)) is not None:
+                return self.value(spec.serialize(value), depth)
+            if (adapter := scalars.adapters.for_value(value)) is not None:
+                return self.value(scalars.adapters.dump(value, adapter), depth)
+        except RecursionError:
+            raise SchemaError(
+                f"a value nested more than {MAX_OUTPUT_DEPTH} arrays and objects deep; "
+                "return the tree flat, such as a list of {path, parent, depth} entries in "
+                "depth-first order"
+            ) from None
         if isinstance(value, float) and not math.isfinite(value):
             raise SchemaError(f"{value!r} is not a finite number, and JSON has no NaN or Infinity")
         if isinstance(value, Enum):
@@ -587,6 +594,12 @@ class _Jsonable:
         self.open.add(id(value))
         try:
             return self.container(value, depth + 1)
+        except RecursionError:
+            raise SchemaError(
+                f"a value nested more than {MAX_OUTPUT_DEPTH} arrays and objects deep; "
+                "return the tree flat, such as a list of {path, parent, depth} entries in "
+                "depth-first order"
+            ) from None
         finally:
             self.open.discard(id(value))
 
