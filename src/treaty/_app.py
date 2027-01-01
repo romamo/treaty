@@ -4173,13 +4173,24 @@ def _context_text(value: object) -> str:
     """An error context value as a stderr line prints it: text, never a Python repr
     (#358). A list joins its items with ", ", a boolean and null are spelled as JSON
     spells them, and a mapping, or a list or mapping in a list, is compact JSON. An object
-    whose ``__str__`` raises is ``[UNPRINTABLE]`` (#585)"""
-    if isinstance(value, str):
+    whose ``__str__`` raises is ``[UNPRINTABLE]`` (#585). A ``str`` subclass is its text as
+    an f-string writes it, ``format(value, "")``, ``[UNPRINTABLE]`` when that raises, and
+    comes back a builtin ``str``, so writing it calls no user code (#657)"""
+    if type(value) is str:
         return value
+    if isinstance(value, str):
+        try:
+            text = format(value, "")
+        except Exception:  # noqa: BLE001 - a str subclass's __format__ or __str__ is user code
+            return UNPRINTABLE
+        return str.__str__(text)
     if isinstance(value, (list, tuple)):
         return ", ".join(
             json.dumps(_text_keys(v, 0, frozenset()), ensure_ascii=False, default=printed)
             if isinstance(v, (list, tuple, dict))
+            # join reads a str subclass's characters, never its own methods: kept so
+            else str.__str__(v)
+            if isinstance(v, str)
             else _context_text(v)
             for v in value
         )
