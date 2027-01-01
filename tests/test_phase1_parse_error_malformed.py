@@ -137,6 +137,53 @@ def test_a_malformed_parse_error_is_invalid_exit_in_plain(
     assert "INVALID_EXIT" in err and why in err and "Traceback" not in err
 
 
+@dataclass(frozen=True, slots=True)
+class EnvArgs:
+    code: Code = Flag(description="A code", env=("CODE_VAR",))
+
+
+def from_variable(mode: str) -> tuple[int, list[str], str]:
+    """A run whose ``Code`` is read from a variable holding ``mode`` (#824)"""
+    app = probe_app()
+
+    @app.command("env", description="Env", danger_level="safe", exit_codes=())
+    def env(args: EnvArgs, ctx: Ctx) -> dict[str, str]:
+        return {}
+
+    out, err = io.StringIO(), io.StringIO()
+    code = app.run(
+        ["env", "--format", "json"],
+        stdout=out,
+        stderr=err,
+        env={"CODE_VAR": mode},
+        isatty=False,
+    )
+    return code, out.getvalue().splitlines(), err.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("mode", "why"),
+    [("entry", ENTRY), ("entries", ENTRY), ("item_code", CODE), ("nested", NESTED)],
+)
+def test_a_malformed_parse_error_from_a_variable_is_invalid_exit(mode: str, why: str) -> None:
+    code, lines, err = from_variable(mode)
+    error = json.loads(lines[0])["error"]
+    assert code == 1 and error["code"] == "INVALID_EXIT" and "Traceback" not in err
+    assert why in str(error["message"])
+
+
+def test_the_errors_of_a_parse_error_from_a_variable_each_name_it() -> None:
+    code, lines, _ = from_variable("texts")
+    error = json.loads(lines[0])["error"]
+    assert code == 2 and error["code"] == "ARG_ERROR"
+    # The entries name no flag, so --code is also reported missing, as on argv
+    named = [e for e in error["errors"] if "source" in e.get("context", {})]
+    assert [(e["code"], e["message"], e["context"]["source"]) for e in named] == [
+        ("FIRST", "CODE_VAR: b.", "CODE_VAR"),
+        ("SECOND", "CODE_VAR: c.", "CODE_VAR"),
+    ]
+
+
 def test_text_codes_still_go_out_as_arg_error() -> None:
     code, lines, _ = run(["post", "--mode", "texts"])
     assert code == 2

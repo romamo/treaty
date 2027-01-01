@@ -941,13 +941,33 @@ def _from_variable(field: FieldInfo, raw: str) -> object:
 
 
 def _from_named(exc: ParseError, var: str) -> ParseError:
-    """``exc`` about a value read from ``var``, naming it; a secret's is already scrubbed"""
-    return ParseError(
+    """``exc`` about a value read from ``var``, naming it; a secret's is already scrubbed.
+    Each error it collected names ``var`` too, and its ``errors=`` entries that are not
+    ``ParseError``s stay set aside, so the run still refuses them (#824)"""
+    named = ParseError(
         f"{var}: {exc.message}",
         code=exc.code,
         context={**exc.context, "source": var},
         suggestion=exc.suggestion or f"fix or unset {var}",
+        errors=[_named_entry(e, var) for e in exc.errors],
     )
+    named._unreadable = exc._unreadable
+    return named
+
+
+def _named_entry(exc: ParseError, var: str) -> ParseError:
+    """One collected error about a value read from ``var``, naming it as ``_from_named``
+    names the whole; its own ``errors`` and malformed parts are kept for the run to refuse"""
+    message = f"{var}: {exc.message}" if isinstance(exc.message, str) else exc.message
+    entry = ParseError(
+        message,
+        code=exc.code,
+        context={**exc.context, "source": var},
+        suggestion=exc.suggestion,
+        errors=exc.errors,
+    )
+    entry._unreadable = exc._unreadable
+    return entry
 
 
 def _decode_raw_payload(raw: str) -> Mapping[str, object]:
