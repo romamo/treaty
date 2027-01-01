@@ -7414,6 +7414,14 @@ class _Run:
             if problem is not None:
                 message = f"Command {command.path} raised {exc.name} with fix_command {problem}"
                 return self._broken(command, "INVALID_EXIT", message, started, meta)
+            # Redacted, the command could no longer run: refused, naming no value (#685). A
+            # record Exit's fix_command was already written [REDACTED] by its _scrub
+            if redact(exc.fix_command) != exc.fix_command:
+                message = (
+                    f"Command {command.path} raised {exc.name} with a fix_command that holds "
+                    "a secret value; a fix command never carries a secret"
+                )
+                return self._broken(command, "INVALID_EXIT", message, started, meta)
         if exc.conflict_id is not None and not isinstance(exc.conflict_id, str):
             message = (
                 f"Command {command.path} raised {exc.name} with a conflict_id that is not text"
