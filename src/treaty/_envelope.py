@@ -80,7 +80,8 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
     A container met again inside itself becomes ``[CYCLE]`` there (#583), and past
     ``MAX_NODES`` values the rest is ``...`` (#598). With ``keep_keys``, a mapping key
     json.dumps spells itself (``True``, ``None``, ``1.5``) stays as it is, so a terminal
-    still prints it as JSON spells it (#606)"""
+    still prints it as JSON spells it (#606), unless an earlier key took that spelling:
+    then it is that text, suffixed as above, so ``1`` after ``"1"`` is ``"1#2"`` (#681)"""
     # Imported here, not at the top: _redact imports this module, so a top-level import
     # would be circular. The cycle marker and the path step are #581's, not a second copy
     from ._redact import CYCLE, _entered
@@ -120,13 +121,21 @@ def json_safe(value: object, *, keep_keys: bool = False) -> object:
             return CYCLE
         if isinstance(value, Mapping):
             shown: dict[object, object] = {}
+            spelled: set[str] = set()  # each placed key as json.dumps writes it
             for k, v in value.items():
                 text = key(k)
                 if not isinstance(text, str):  # a key keep_keys kept
-                    shown[text] = safe(v, depth + 1, inner)
-                    continue
+                    spelling = json.dumps(text)
+                    if spelling not in spelled:
+                        spelled.add(spelling)
+                        shown[text] = safe(v, depth + 1, inner)
+                        continue
+                    # JSON spells it as an earlier key, such as 1 after "1": as text (#681)
+                    text = spelling
                 # A key whose text another took, such as "1" after 1, is suffixed (#589)
-                shown[unique(text, shown)] = safe(v, depth + 1, inner)
+                text = unique(text, spelled)
+                spelled.add(text)
+                shown[text] = safe(v, depth + 1, inner)
             return shown
         return [safe(v, depth + 1, inner) for v in value]
 
