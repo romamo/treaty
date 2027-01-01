@@ -478,9 +478,10 @@ def _item_spellings(item: object, scalars: ScalarRegistry) -> set[str]:
             texts = [str(form)]
         else:
             # Whole only when small enough, else each leaf's, each shared container
-            # walked once, as the run's redactor spells it (#665)
+            # walked once, as the run's redactor spells it (#665); its repr too, which a
+            # refusal quotes and no serialized form covers when serialize= raised (#786)
             leaves, small = secret_leaves(form, scalars)
-            texts = [str(form)] if small else leaves
+            texts = [str(form), repr(form)] if small else leaves
         found.update(text for text in texts if text)
     return found
 

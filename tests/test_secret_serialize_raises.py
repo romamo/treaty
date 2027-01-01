@@ -96,3 +96,43 @@ def test_a_refused_secret_setting_whose_scalar_serialize_raises_is_still_redacte
     code, out, err = _run({"PROBE_VAULT": TEXT}, refuse=True)
     assert code != 0, (out, err)
     assert "refused [REDACTED]" in json.loads(out)["error"]["message"]
+
+
+class Key(Token):
+    def __str__(self) -> str:
+        return "a key"
+
+
+def test_a_refused_secret_setting_whose_serialize_raises_is_redacted_by_its_repr() -> None:
+    # With no serialized form to redact, the repr a refusal quotes is a spelling of its own
+    @dataclass(frozen=True)
+    class Settings:
+        key: Key = Flag(default=Key(""), description="A key", secret=True)
+
+        def __post_init__(self) -> None:
+            if self.key.text:
+                raise ValueError(f"refused {self.key!r}")
+
+    @dataclass(frozen=True, slots=True)
+    class Args:
+        pass
+
+    app = App("probe", version="1.0.0", settings=Settings)
+    app.scalar(Key, parse=Key, serialize=_broken)
+
+    @app.command("go", description="Go", danger_level="safe", exit_codes=())
+    def go(args: Args, ctx: Ctx, settings: Settings) -> dict[str, bool]:
+        return {"ok": True}
+
+    out, err = io.StringIO(), io.StringIO()
+    code = app.run(
+        ["go", "--format", "json"],
+        stdin=io.StringIO(),
+        stdout=out,
+        stderr=err,
+        env={"PROBE_AUDIT_LOG": "0", "PROBE_KEY": TEXT},
+        isatty=False,
+    )
+    assert code == 2, (out.getvalue(), err.getvalue())
+    assert "refused [REDACTED]" in json.loads(out.getvalue())["error"]["message"]
+    assert TEXT not in out.getvalue() + err.getvalue()
