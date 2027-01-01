@@ -5715,10 +5715,19 @@ class _Run:
             **kw,
         )
 
-    def _untext_parse_error(self, part: str, value: object, **kw: Any) -> Envelope:
+    def _untext_parse_error(
+        self,
+        part: str,
+        value: object,
+        *,
+        raised: str = "a ParseError",
+        phase: str = "validation",
+        **kw: Any,
+    ) -> Envelope:
         """Exit 1: a phase 1 ``ParseError`` from user code whose message or suggestion,
         ``part``, is not text. The handler never ran, so the phase is still
-        ``validation``."""
+        ``validation``. An ``InputRequired``'s, ``raised``, is refused the same way in
+        phase ``execution`` (#680)"""
         entry = self.app.exits.framework(FrameworkCode.GENERAL_ERROR)
         if self.current is not None:
             path: str | None = self.current.path.value
@@ -5729,11 +5738,11 @@ class _Run:
             entry.code.value,
             error=ErrorDetail(
                 code="INVALID_EXIT",
-                message=f"{where}raised a ParseError whose {part} is not text but "
+                message=f"{where}raised {raised} whose {part} is not text but "
                 f"{type(value).__qualname__}; {part}s are text",
                 retryable=False,
                 context={} if path is None else {"command": path},
-                phase="validation",
+                phase=phase,
             ),
             **kw,
         )
@@ -7167,6 +7176,22 @@ class _Run:
         misplaced = self._misplaced_external("an InputRequired", exc.context, kw)
         if misplaced is not None:
             return misplaced
+        # Refused as a phase 1 ParseError's, on the handler and exec_fallback paths both
+        # (#680); a None suggestion is left out, a None message is refused
+        texts: tuple[tuple[str, object], ...] = (
+            ("message", exc.message),
+            ("suggestion", exc.suggestion),
+        )
+        for part, value in texts:
+            if not isinstance(value, str) and (part == "message" or value is not None):
+                return self._untext_parse_error(
+                    part,
+                    value,
+                    raised="an InputRequired",
+                    phase="execution",
+                    started=started,
+                    meta=meta,
+                )
         entry = self.app.exits.framework(FrameworkCode.PRECONDITION)
         suggestion = _redact_text(exc.suggestion, redact)
         # After the check above, as a ParseError's: json_safe bounds the depth the
