@@ -7376,6 +7376,19 @@ class _Run:
                 "UPPER_SNAKE_CASE and messages are text"
             )
             return self._broken(command, "INVALID_EXIT", message, started, meta)
+        # The redactor and the plain renderer take text only: an int would go out as given
+        # and a value whose __str__ raises would crash the run (#686)
+        for part, value in (
+            ("detail", exc.detail),
+            ("suggestion", exc.suggestion),
+            ("fix_required", exc.fix_required),
+        ):
+            if value is not None and not isinstance(value, str):
+                message = (
+                    f"Command {command.path} raised {exc.name} whose {part} is not text but "
+                    f"{type(value).__qualname__}; {part} is text"
+                )
+                return self._broken(command, "INVALID_EXIT", message, started, meta)
         retry_after = exc.retry_after_ms
         if retry_after is not None:
             if isinstance(retry_after, bool) or not isinstance(retry_after, (int, float)):
