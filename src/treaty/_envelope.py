@@ -147,8 +147,9 @@ def masked_by_name(value: object, kept: Callable[[object], bool] = _kept_whole) 
     names are gone. The value itself when nothing is masked, so its JSON is as before.
     Walked as ``json_safe`` walks it: past its depth limit or node budget the rest is
     ``...``, and a container met again inside itself is ``[CYCLE]``, as it writes them,
-    so the conversion after never walks into an unmasked copy. A cut inside a dataclass
-    masks too: ``json_safe`` writes a dataclass's text whole, past any limit. An object
+    so the conversion after never walks into an unmasked copy. A cut once a dataclass's
+    fields were read masks too: ``json_safe`` writes a dataclass's text whole, past any
+    limit, and spends one value of its budget on it. An object
     whose ``__class__`` read raises, or a dataclass whose field read does, is left for it
     to write as its placeholder. A value ``kept`` holds, such as a registered
     scalar the conversion hands its own ``serialize=``, is left as it is: rebuilt with a
@@ -171,8 +172,8 @@ def masked_by_name(value: object, kept: Callable[[object], bool] = _kept_whole) 
 
     budget = NodeBudget()
     hidden = False
-    boxed = 0
-    """How many dataclasses the walk is inside"""
+    opened = False
+    """Whether the walk has read a dataclass's fields, which json_safe counts as one value"""
 
     def masked() -> str:
         nonlocal hidden
@@ -190,9 +191,10 @@ def masked_by_name(value: object, kept: Callable[[object], bool] = _kept_whole) 
     def walk(value: object, depth: int, path: frozenset[int]) -> object:
         nonlocal hidden
         if depth > _MAX_DEPTH or budget.spent():
-            # Cut inside a dataclass, whose text json_safe writes whole: masked, so the
-            # part past the cut is never written in clear (#798)
-            hidden = hidden or boxed > 0
+            # A cut once a dataclass's fields were read masks, so the part past it is never
+            # written in clear (#798): json_safe writes a dataclass's text whole, and spends
+            # one value on it, so its budget may still reach what this walk cut after it
+            hidden = hidden or opened
             return CUT
         if not class_reads(value):
             return value
@@ -233,7 +235,7 @@ def masked_by_name(value: object, kept: Callable[[object], bool] = _kept_whole) 
         return value if same(new, items) else _tuple(value, items, new)
 
     def fields(value: object, depth: int, path: frozenset[int]) -> object:
-        nonlocal boxed
+        nonlocal opened
         inner = _entered(value, path)
         if inner is None:
             return CYCLE
@@ -244,11 +246,8 @@ def masked_by_name(value: object, kept: Callable[[object], bool] = _kept_whole) 
         if read is None:
             return value
         old = list(read.values())
-        boxed += 1
-        try:
-            new = [walk(v, depth + 1, inner) for v in old]
-        finally:
-            boxed -= 1
+        opened = True
+        new = [walk(v, depth + 1, inner) for v in old]
         # Masked inside: one of its type holding the masked fields, made without its
         # __init__, so json_safe still writes its text and to_jsonable its fields
         return value if same(new, old) else _dataclass(value, read, new)

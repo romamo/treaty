@@ -8,4 +8,5 @@
   field or a warning's context and as an object of its fields in an error's context,
   with only that item masked; a dataclass with no such field and stdout are unchanged.
   A dataclass whose nesting runs past the depth limit or node budget of those stderr
-  lines is now written cut there, `...`, rather than as its whole text (#798)
+  lines is now written cut there, `...`, rather than as its whole text, and so is what
+  follows a dataclass in the same value once those lines' node budget runs out (#798)

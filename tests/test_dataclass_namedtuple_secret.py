@@ -121,6 +121,14 @@ def probe_app() -> App:
     def creds(args: BoxArgs, ctx: Ctx) -> Out:
         return Out(1)
 
+    @app.command("spent", description="Spent", danger_level="safe", exit_codes=())
+    def spent(args: NoArgs, ctx: Ctx) -> Out:
+        # The walk spends 4 values on each Box, json_safe 1 on its text: the walk runs out
+        # before the namedtuple, outside any dataclass, where json_safe still writes it
+        boxes: list[object] = [Box(Point(0, 0)) for _ in range(2000)]
+        ctx.log("spent", v=[*boxes, *[0] * 5000, Pair("hunter2", 1)])
+        return Out(1)
+
     return app
 
 
@@ -202,6 +210,14 @@ def test_a_dataclass_is_walked_within_the_bounds_and_written() -> None:
     assert line["fields"]["unread"] == "[UNPRINTABLE]"
     [warning] = [json.loads(line) for line in err.splitlines() if '"UNREAD"' in line]
     assert warning["context"] == {"unread": "[UNPRINTABLE]"}
+
+
+@pytest.mark.parametrize("fmt", ["ndjson", "plain"])
+def test_a_budget_spent_in_dataclasses_still_masks_what_follows(fmt: str) -> None:
+    code, _, err = run(["spent", "--format", fmt, "-vv"])
+    assert code == 0
+    assert "spent" in err
+    assert "hunter2" not in err
 
 
 def test_the_plain_log_line_stays_bounded() -> None:
