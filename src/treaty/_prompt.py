@@ -167,6 +167,7 @@ class Prompter:
     """``requires_person=True`` on the command, which ``ctx.attest`` needs (#424)"""
 
     def prompt(self, text: str, *, flag: str) -> str:
+        self._check_text("prompt", "text", text)
         self._check_declared("prompt")
         if flag not in self.flags:
             # The suggestion off a terminal names it: a flag the command lacks is a dead end
@@ -184,6 +185,7 @@ class Prompter:
         return self._ask(f"{text}: ", flag=flag)
 
     def confirm(self, text: str) -> bool:
+        self._check_text("confirm", "text", text)
         self._check_declared("confirm")
         if self.assume_yes:
             return True
@@ -200,6 +202,8 @@ class Prompter:
         """A person typed ``expected`` back at a terminal; no flag answers it, ``--yes``
         included, so off a terminal the run ends with ``PERSON_REQUIRED`` and a typo with
         ``ATTESTATION_MISMATCH``, both exit 4 (#424)"""
+        self._check_text("attest", "text", text)
+        self._check_text("attest", "expected", expected)
         if not self.person:
             raise RegistrationError(
                 f"{self.command}: ctx.attest needs requires_person=True on the command, which "
@@ -270,6 +274,13 @@ class Prompter:
             return path.read_text(encoding="utf-8")
         finally:
             path.unlink(missing_ok=True)
+
+    def _check_text(self, method: str, name: str, value: object) -> None:
+        # By its type alone: a namedtuple's repr would write a secret-named field (#782)
+        if not isinstance(value, str):
+            raise RegistrationError(
+                f"{self.command}: ctx.{method}({name}=) takes text, got {type(value).__name__}"
+            )
 
     def _check_declared(self, method: str) -> None:
         if not self.declared:
