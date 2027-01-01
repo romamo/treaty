@@ -122,6 +122,53 @@ class UnprintableFloat(float):
     __repr__ = __str__
 
 
+@pytest.mark.parametrize(
+    ("context", "written"),
+    [
+        ({1: "a", "1": "b"}, {"1": "a", "1#2": "b"}),
+        ({True: 1, "true": 2}, {"True": 1, "true#2": 2}),
+    ],
+    ids=["int", "bool"],
+)
+def test_keys_json_spells_the_same_are_both_written(
+    context: dict[object, object], written: dict[str, object]
+) -> None:
+    # Each entry stays, under a key of its own, in the envelope and on the plain line (#681)
+    app = App("probe", version="1.0.0")
+
+    @app.command("fail", description="Fail", danger_level="safe", exit_codes=())
+    def fail(args: TokenArgs, ctx: Ctx) -> dict[str, bool]:
+        raise ParseError("bad", context=context)  # type: ignore[arg-type]
+
+    def run_as(*argv: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        code = app.run(
+            ["fail", "--token-from-env", "PROBE_TOKEN", *argv],
+            stdin=io.StringIO(),
+            stdout=out,
+            stderr=err,
+            env={"PROBE_TOKEN": WORD},
+            isatty=False,
+        )
+        return code, out.getvalue(), err.getvalue()
+
+    code, out, _ = run_as()
+    assert code == 1
+    error = json.loads(out.splitlines()[-1], object_pairs_hook=distinct)["error"]
+    assert error["code"] == "VALIDATION_AFTER_START"
+    assert error["context"] == written
+    code, _, err = run_as("--format", "plain")
+    assert code == 1
+    assert [f"  {k}: {v}" for k, v in written.items()] == err.splitlines()[1:3]
+
+
+def distinct(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """A JSON object's entries, refusing a key written twice, which json.loads would drop"""
+    keys = [k for k, _ in pairs]
+    assert len(keys) == len(set(keys)), keys
+    return dict(pairs)
+
+
 @pytest.mark.parametrize("key", [UnprintableInt(3), UnprintableFloat(3.5)], ids=["int", "float"])
 def test_a_number_key_whose_str_raises_is_unprintable(key: object) -> None:
     app = App("probe", version="1.0.0")

@@ -1,6 +1,10 @@
 """Two mapping keys that print the same text both stay in ``json_safe``'s output, the
 later one suffixed ``#2``, ``#3``, as the redaction walk keeps them (#589)."""
 
+import json
+
+import pytest
+
 from treaty._envelope import json_safe
 
 
@@ -36,6 +40,36 @@ def test_a_mapping_without_colliding_text_is_unchanged() -> None:
 class Unprintable:
     def __str__(self) -> str:
         raise ValueError("no text")
+
+
+@pytest.mark.parametrize(
+    ("table", "shown"),
+    [
+        ({1: "a", "1": "b"}, {1: "a", "1#2": "b"}),
+        ({"1": "a", 1: "b"}, {"1": "a", "1#2": "b"}),
+        ({True: 1, "true": 2}, {True: 1, "true#2": 2}),
+        ({"true": 1, True: 2}, {"true": 1, "true#2": 2}),
+        ({None: 1, "null": 2}, {None: 1, "null#2": 2}),
+        ({1.5: 1, "1.5": 2}, {1.5: 1, "1.5#2": 2}),
+        ({"1#2": "x", 1: "a", "1": "b"}, {"1#2": "x", 1: "a", "1#3": "b"}),
+        ({"outer": {"1": "a", 1: "b"}}, {"outer": {"1": "a", "1#2": "b"}}),
+    ],
+)
+def test_kept_keys_json_spells_the_same_are_both_kept(
+    table: dict[object, object], shown: dict[object, object]
+) -> None:
+    # A key keep_keys keeps whose JSON spelling another took is written as text (#681)
+    safe = json_safe(table, keep_keys=True)
+    assert safe == shown
+    assert json.loads(json.dumps(safe)) == json.loads(json.dumps(shown))
+    assert len(json.loads(json.dumps(safe))) == len(table)
+
+
+def test_kept_keys_without_a_collision_stay_as_they_are() -> None:
+    safe = json_safe({True: 1, None: 2, 1.5: 3, 4: 5, "a": 6}, keep_keys=True)
+    assert safe == {True: 1, None: 2, 1.5: 3, 4: 5, "a": 6}
+    assert isinstance(safe, dict)
+    assert [type(k) for k in safe] == [bool, type(None), float, int, str]
 
 
 def test_a_placeholder_and_a_real_key_spelled_as_it_are_both_kept() -> None:
