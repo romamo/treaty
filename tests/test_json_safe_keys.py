@@ -1,8 +1,6 @@
 """Two mapping keys that print the same text both stay in ``json_safe``'s output, the
 later one suffixed ``#2``, ``#3``, as the redaction walk keeps them (#589)."""
 
-import json
-
 import pytest
 
 from treaty._envelope import json_safe
@@ -47,22 +45,27 @@ class Unprintable:
     [
         ({1: "a", "1": "b"}, {1: "a", "1#2": "b"}),
         ({"1": "a", 1: "b"}, {"1": "a", "1#2": "b"}),
-        ({True: 1, "true": 2}, {True: 1, "true#2": 2}),
-        ({"true": 1, True: 2}, {"true": 1, "true#2": 2}),
-        ({None: 1, "null": 2}, {None: 1, "null#2": 2}),
+        # A True or None key is written as True or None, which no "true" or "null" takes
+        ({True: 1, "true": 2}, {True: 1, "true": 2}),
+        ({"true": 1, True: 2}, {"true": 1, True: 2}),
+        ({None: 1, "null": 2}, {None: 1, "null": 2}),
+        ({True: 1, "True": 2}, {True: 1, "True#2": 2}),
+        ({"None": 1, None: 2}, {"None": 1, "None#2": 2}),
         ({1.5: 1, "1.5": 2}, {1.5: 1, "1.5#2": 2}),
         ({"1#2": "x", 1: "a", "1": "b"}, {"1#2": "x", 1: "a", "1#3": "b"}),
         ({"outer": {"1": "a", 1: "b"}}, {"outer": {"1": "a", "1#2": "b"}}),
     ],
 )
-def test_kept_keys_json_spells_the_same_are_both_kept(
+def test_kept_keys_written_as_the_same_text_are_both_kept(
     table: dict[object, object], shown: dict[object, object]
 ) -> None:
-    # A key keep_keys keeps whose JSON spelling another took is written as text (#681)
+    # A key keep_keys keeps whose text another took is written as text (#681); the
+    # envelope and the plain line write a key by its str(), not as json.dumps does (#825)
     safe = json_safe(table, keep_keys=True)
     assert safe == shown
-    assert json.loads(json.dumps(safe)) == json.loads(json.dumps(shown))
-    assert len(json.loads(json.dumps(safe))) == len(table)
+    assert isinstance(safe, dict)
+    assert [type(k) for k in safe] == [type(k) for k in shown]
+    assert len({str(k) for k in safe}) == len(table)
 
 
 def test_kept_keys_without_a_collision_stay_as_they_are() -> None:
