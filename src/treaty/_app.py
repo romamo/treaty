@@ -3988,6 +3988,25 @@ def _fallback_context(
     return cast(dict[str, object], redacted(scrubbed, redact))
 
 
+def _fallback_refusal(exc: ParseError, redact: Callable[[str], str]) -> ParseError:
+    """An ``exec_fallback``'s ``ParseError`` as stdout gets it, and each error it
+    collected alike (#678): its context as ``_fallback_context`` writes it, its message
+    and suggestion redacted when text (#165). One that is not text passes through for
+    ``arg_error`` to refuse (#617, #620, #622)"""
+
+    def rebuilt(error: ParseError, errors: Sequence[ParseError]) -> ParseError:
+        return ParseError(
+            _redact_text(error.message, redact),
+            context=_fallback_context(error.context, redact),
+            suggestion=_redact_text(error.suggestion, redact),
+            errors=errors,
+            code=error.code,
+        )
+
+    # An item's own errors are never written, so they go on as they are
+    return rebuilt(exc, [rebuilt(e, e.errors) for e in exc.errors])
+
+
 def _redact_text[T](value: T, redact: Callable[[str], str]) -> T:
     """An error's text field from user code, such as its suggestion, with the run's
     secret values redacted (#609, #624). None, or a value that is not text, is left as it
@@ -7650,16 +7669,14 @@ class _Run:
             # a cancellation cancels
             result = user_code(lambda: fallback(cmd, payload), passing=_HANDLER_SIGNALS)
         except ParseError as exc:
-            # Checked before the scrub, which writes an External as its text (#638)
+            # Checked before the scrub, which writes an External as its text (#638), in
+            # each collected error's context too (#640)
             kw = {"started": started, "meta": meta}
-            if (misplaced := self._misplaced_external("a ParseError", exc.context, kw)) is not None:
+            contexts = [exc.context, *(e.context for e in exc.errors)]
+            if (misplaced := self._misplaced_external("a ParseError", contexts, kw)) is not None:
                 return misplaced
-            context = _fallback_context(exc.context, redact)
-            # A message or suggestion that is not text passes through for arg_error to
-            # refuse (#617, #620); text is redacted (#165)
-            message = _redact_text(exc.message, redact)
-            suggestion = _redact_text(exc.suggestion, redact)
-            refused = ParseError(message, context=context, suggestion=suggestion, code=exc.code)
+            # Every collected error, each redacted as the error itself is (#678)
+            refused = _fallback_refusal(exc, redact)
             return self.arg_error(refused, started=started, meta=meta)
         except Cancelled as exc:
             return self._cancelled(request.path, exc.signal, started, meta)
