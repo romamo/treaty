@@ -4241,6 +4241,29 @@ def _judged_context(error: ErrorDetail) -> dict[object, object]:
     }
 
 
+def _judged_items(errors: Sequence[Mapping[str, object]], code: str) -> list[object]:
+    """An error's ``errors`` as its ``--format ndjson`` line on stderr writes them: each
+    item's context judged as the error's own is, by both texts of each key at any depth,
+    before ``json_safe`` writes a key by its ``str`` (REQ-F-034, #737). An item's code, or
+    the error's when it has none, decides which of treaty's own name fields stay"""
+    judged: list[object] = []
+    for item in errors:
+        context = item.get("context")
+        if isinstance(context, Mapping):
+            owner = item.get("code", code)
+            item = {
+                **item,
+                "context": {
+                    raw: value
+                    if (owner, _context_key(raw)) in NAME_CONTEXT
+                    else scrub(_context_name(raw), value)
+                    for raw, value in context.items()
+                },
+            }
+        judged.append(json_safe(dict(item)))
+    return judged
+
+
 def _judged_warning(warning: WarningDetail) -> dict[str, object]:
     """A warning as its ``--format ndjson`` line on stderr writes it: its context masked
     by key name at any depth, as an error's context is on that log layer (REQ-F-034,
@@ -5697,10 +5720,12 @@ class _Run:
             message = redact(message)
             suggestion = None if suggestion is None else redact(suggestion)
             # json_safe bounds the depth the redaction walks, as the envelope's own does;
-            # each key keeps its secret name, as a handler's ParseError's does (#724)
+            # each key keeps its secret name, as a handler's ParseError's does (#724), in
+            # each collected item's context too (#742)
             safe = redacted(json_safe(context), redact)
             context = cast(dict[str, object], judged_keys(context, safe))
-            items = cast(list[dict[str, object]], redacted(json_safe(items), redact))
+            safe_items = redacted(json_safe(items), redact)
+            items = cast(list[dict[str, object]], judged_keys(items, safe_items))
         corrected = context.get("corrected_input")
         return self._envelope(
             entry.code.value,
@@ -8209,6 +8234,9 @@ class _Run:
                     key: value if (error.code, key) in NAME_CONTEXT else scrub(key, value)
                     for key, value in judged.items()
                 }
+            if error.errors is not None:
+                # Each item's context, as the error's own is (#737)
+                reported["errors"] = _judged_items(error.errors, error.code)
             error_line = {"error": reported}
             line = json.dumps(error_line, separators=(",", ":"), sort_keys=True)
             self.err.write(line + "\n")
