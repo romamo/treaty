@@ -21,6 +21,7 @@ key, a wrong type, or an unreadable file exits 2 with ``CONFIG_INVALID`` (02-D3)
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import json
 from collections.abc import Mapping
@@ -45,6 +46,8 @@ from ._values import InstanceId, InvalidValue
 CONTEXTS_KEY = "contexts"
 CURRENT_CONTEXT_KEY = "current_context"
 INVALID = "CONFIG_INVALID"
+_NO_SCALARS = ScalarRegistry()
+"""No registered scalar: a secret's value walked as plain values, none of its user code run"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -455,18 +458,30 @@ def _spellings(value: object, scalars: ScalarRegistry) -> set[str]:
     secrets are, the longest first and one an escape splits too (#277)"""
     found: set[str] = set()
     for item in secret_items(value):
-        spec = scalars.for_value(item)
-        for form in (item,) if spec is None else (spec.serialize(item), item):
-            if form is None:
-                continue
-            if isinstance(form, (str, int, float)):
-                texts = [str(form)]
-            else:
-                # Whole only when small enough, else each leaf's, each shared container
-                # walked once, as the run's redactor spells it (#665)
-                leaves, small = secret_leaves(form, scalars)
-                texts = [str(form)] if small else leaves
-            found.update(text for text in texts if text)
+        try:
+            found |= user_code(functools.partial(_item_spellings, item, scalars))
+        except UserCodeError:
+            # A registered scalar's serialize= or an adapter's dump raised: walk the item
+            # as plain values instead, not crash the run, its refusal still redacted (#786)
+            found |= _item_spellings(item, _NO_SCALARS)
+    return found
+
+
+def _item_spellings(item: object, scalars: ScalarRegistry) -> set[str]:
+    """One secret item's spellings: its text, and its serialized form's for a scalar"""
+    found: set[str] = set()
+    spec = scalars.for_value(item)
+    for form in (item,) if spec is None else (spec.serialize(item), item):
+        if form is None:
+            continue
+        if isinstance(form, (str, int, float)):
+            texts = [str(form)]
+        else:
+            # Whole only when small enough, else each leaf's, each shared container
+            # walked once, as the run's redactor spells it (#665)
+            leaves, small = secret_leaves(form, scalars)
+            texts = [str(form)] if small else leaves
+        found.update(text for text in texts if text)
     return found
 
 

@@ -496,6 +496,8 @@ _PAGED = (
     "a list command pages with the framework's --limit and --cursor (paginated=False keeps yours)"
 )
 _PROXIED = "ctx.http applies the framework's --proxy and --no-proxy"
+_NO_SCALARS = ScalarRegistry()
+"""No registered scalar: a secret's value walked as plain values, none of its user code run"""
 _BUILT_IN_FEATURE = {
     "timeout": "the framework's --timeout bounds the run; the handler reads ctx.timeout.seconds, "
     "and timeout= on the command sets the default",
@@ -7605,10 +7607,20 @@ class _Run:
                 # No spelling is ever cut, which would let the cut part through: the whole
                 # forms only when they are small enough to take, and else each leaf's,
                 # each shared container walked once (#665)
-                leaves, small = secret_leaves(value, self.app.scalars)
+                scalars = self.app.scalars
+                try:
+                    leaves, small = user_call(functools.partial(secret_leaves, value, scalars))
+                    serialized = True
+                except UserCodeError:
+                    # A registered scalar's serialize= or an adapter's dump raised on a
+                    # value the handler may never write: walk it as plain values instead,
+                    # with no JSON form, which would run it again, not crash the run (#786)
+                    leaves, small = secret_leaves(value, _NO_SCALARS)
+                    serialized = False
                 if small:
-                    jsonable = to_jsonable(value, self.app.scalars, base=self.cwd)
-                    forms += [str(value), repr(value), jsonable]
+                    forms += [str(value), repr(value)]
+                    if serialized:
+                        forms.append(to_jsonable(value, scalars, base=self.cwd))
                 else:
                     forms += leaves
             for form in forms:
