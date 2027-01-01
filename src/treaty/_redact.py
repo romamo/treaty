@@ -165,6 +165,10 @@ def _redacted(
         return CUT
     # Before a str: a str subclass may be a registered scalar with its own serialize=
     if serial is not None and (form := serial(value)) is not value:
+        if type(form) is type(value):
+            # Left as it is for the serializer, which refuses it: its scalar would take
+            # that form again without end (#720)
+            return value
         # At the value's own depth, as the serializer converts the form
         new = _redacted(form, redact, path, cut, sets, budget, serial)
         return value if _kept(new, form) else new
