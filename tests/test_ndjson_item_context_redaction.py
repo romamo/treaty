@@ -128,3 +128,92 @@ def test_treaty_s_own_name_field_in_an_item_is_still_written() -> None:
     expected = {"key": "retries", "source": "PROBE_RETRIES"}
     assert error["context"] == expected
     assert [item["context"] for item in error["errors"]] == [expected]
+
+
+class Disguised(str):
+    """A key whose text names a secret, though its ``__str__`` does not"""
+
+    __slots__ = ()
+
+    def __str__(self) -> str:
+        return "x"
+
+
+def disguised_context() -> dict[object, object]:
+    return {Disguised("password"): WORD, "n": {Disguised("token"): WORD}, "plain": "ok"}
+
+
+@dataclass(frozen=True, slots=True)
+class DisguisedCollected:
+    def __post_init__(self) -> None:
+        raise ParseError.combine(
+            [ParseError("first", context=disguised_context()), ParseError("second")]
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class DisguisedRefused:
+    def __post_init__(self) -> None:
+        raise ParseError("bad", context=disguised_context())
+
+
+@dataclass(frozen=True, slots=True)
+class Hidden:
+    value: str
+
+
+def parse_hidden(text: str) -> Hidden:
+    raise ParseError("refused", context={Disguised("secret"): text})
+
+
+@dataclass(frozen=True, slots=True)
+class TwoHidden:
+    first: Hidden = Flag(description="A value")
+    second: Hidden = Flag(description="Another value")
+
+
+def disguised_app() -> App:
+    app = App("probe", version="1.0.0")
+    app.scalar(Hidden, parse=parse_hidden)
+
+    @app.command("collected", description="Collected", danger_level="safe", exit_codes=())
+    def collected(args: DisguisedCollected, ctx: Ctx) -> dict[str, bool]:
+        return {}
+
+    @app.command("refused", description="Refused", danger_level="safe", exit_codes=())
+    def refused(args: DisguisedRefused, ctx: Ctx) -> dict[str, bool]:
+        return {}
+
+    @app.command("two", description="Two", danger_level="safe", exit_codes=())
+    def two(args: TwoHidden, ctx: Ctx) -> dict[str, bool]:
+        return {}
+
+    return app
+
+
+def disguised_err(argv: list[str]) -> str:
+    err = io.StringIO()
+    disguised_app().run(
+        argv, stdin=io.StringIO(), stdout=io.StringIO(), stderr=err, env={}, isatty=False
+    )
+    return err.getvalue()
+
+
+def test_an_args_item_context_key_is_judged_by_both_texts_on_stderr() -> None:
+    # An args __post_init__'s collected items are judged by both texts of each key, as
+    # its top-level context is (#742)
+    masked = {"x": MASKED, "n": {"x": MASKED}, "plain": "ok"}
+    for command in ("collected", "refused"):
+        for fmt in ("plain", "ndjson"):
+            assert WORD not in disguised_err([command, "--format", fmt]), (command, fmt)
+        error = json.loads(disguised_err([command, "--format", "ndjson"]))["error"]
+        assert error["errors"][0]["context"] == masked, command
+
+
+def test_a_scalar_parse_item_context_key_is_judged_by_both_texts_on_stderr() -> None:
+    argv = ["two", "--first", WORD, "--second", WORD]
+    for fmt in ("plain", "ndjson"):
+        assert WORD not in disguised_err([*argv, "--format", fmt]), fmt
+    error = json.loads(disguised_err([*argv, "--format", "ndjson"]))["error"]
+    contexts = [item["context"] for item in error["errors"]]
+    assert contexts == [{"x": MASKED, "flag": "first"}, {"x": MASKED, "flag": "second"}]
