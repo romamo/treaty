@@ -21,6 +21,10 @@ def parse_code(text: str) -> Code:
         raise ParseError(
             "bad code", errors=[ParseError("a", context={"flag": "other"}), ParseError("b")]
         )
+    if text == "field":
+        raise ParseError(
+            "bad code", errors=[ParseError("a", context={"field": "other"}), ParseError("b")]
+        )
     return Code(text)
 
 
@@ -61,4 +65,9 @@ def test_from_the_variable_no_entry_says_missing() -> None:
 
 def test_an_entry_naming_its_own_flag_keeps_it() -> None:
     items = errors_of(["go", "--code", "named"], {})
+    assert [item["field"] for item in items] == ["other", "code"]
+
+
+def test_an_entry_naming_its_own_field_keeps_it() -> None:
+    items = errors_of(["go", "--code", "field"], {})
     assert [item["field"] for item in items] == ["other", "code"]
