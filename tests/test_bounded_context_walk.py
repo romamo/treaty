@@ -237,6 +237,25 @@ def test_the_check_past_the_budget_skips_a_value_whose_type_cannot_be_read() -> 
     assert cut["flat"][-1] == "..."
 
 
+class Spooked(type):
+    """A metaclass whose attribute lookup raises: the dataclass check reads the class"""
+
+    def __getattribute__(cls, name: str) -> object:
+        raise RuntimeError("spooked")
+
+
+class Ghost(metaclass=Spooked):
+    pass
+
+
+def test_the_check_past_the_budget_skips_a_value_whose_class_lookup_raises() -> None:
+    # Conversion writes it [UNPRINTABLE] (#709); the check of the cut part skips it
+    context = {"flat": [*range(12_000), [Ghost()]]}
+    cut = to_jsonable(context, ScalarRegistry(), base=Path("/"), context=True, budget=NodeBudget())
+    assert isinstance(cut, dict)
+    assert cut["flat"][-1] == "..."
+
+
 def test_holds_external_finds_one_shared_or_met_deep_before_it_is_met_near_the_top() -> None:
     bottom: list[object] = [External("x")]
     chain: list[object] = bottom

@@ -674,19 +674,24 @@ class _Jsonable:
                 continue
             if isinstance(item, External):
                 raise _external()
-            if isinstance(item, (list, tuple, dict)) or (
-                dataclasses.is_dataclass(item) and not isinstance(item, type)
-            ):
-                if id(item) in checked:
-                    continue
-                checked[id(item)] = item
-                if isinstance(item, dict):
-                    # items(), as conversion reads a dict, a subclass's own included
-                    stack.extend(v for _, v in item.items())
-                elif isinstance(item, (list, tuple)):
-                    stack.extend(item)
-                else:
-                    stack.extend(getattr(item, f.name) for f in dataclasses.fields(item))
+            try:
+                container = isinstance(item, (list, tuple, dict)) or (
+                    dataclasses.is_dataclass(item) and not isinstance(item, type)
+                )
+            except Exception:  # noqa: BLE001 - a metaclass's attribute lookup is user code
+                # Skipped, as conversion writes it [UNPRINTABLE] in a context (#709)
+                continue
+            if not container or id(item) in checked:
+                continue
+            checked[id(item)] = item
+            if isinstance(item, dict):
+                # items(), as conversion reads a dict, a subclass's own included
+                stack.extend(v for _, v in item.items())
+            elif isinstance(item, (list, tuple)):
+                stack.extend(item)
+            else:
+                assert dataclasses.is_dataclass(item) and not isinstance(item, type)
+                stack.extend(getattr(item, f.name) for f in dataclasses.fields(item))
         return CUT
 
 
